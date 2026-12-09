@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  CloudUpload,
   Code2,
   Copy,
   Download,
@@ -24,6 +25,7 @@ import {
   Rewind,
   Server,
   Settings2,
+  ShieldCheck,
   SkipForward,
   ThumbsUp,
 } from 'lucide-react';
@@ -36,6 +38,7 @@ import type {
   LiveServersResponse,
   OptimizationMode,
   RecommendedVideo,
+  SafeRelayResponse,
   SearchVideoItem,
   StreamConfigStatus,
   VideoResponse,
@@ -65,6 +68,7 @@ import {
   toggleFavoriteYouTubeVideo,
   useFavorites,
 } from '../lib/favorites';
+import { uploadVideoToGoogleDrive, type DriveUploadResult } from '../lib/googleDrive';
 import {
   recoverPlaybackFromExternalNodes,
   triggerDirectDownload,
@@ -87,6 +91,7 @@ type StreamEngineMode =
   | 'progressive'
   | 'sync'
   | 'relay'
+  | 'safe-relay'
   | 'edu-classroom'
   | 'edu-kahoot'
   | 'edu-workspace';
@@ -145,6 +150,11 @@ export function PlayerView({
   const [muxSeekOffsetSec, setMuxSeekOffsetSec] = useState(0);
   const [hlsFallbackToGen, setHlsFallbackToGen] = useState(false);
   const [showDownloadMenu, setShowDownloadMenu] = useState(false);
+  const [driveUploading, setDriveUploading] = useState(false);
+  const [driveResult, setDriveResult] = useState<DriveUploadResult | null>(null);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [safeRelayData, setSafeRelayData] = useState<SafeRelayResponse | null>(null);
+  const [loadingSafeRelay, setLoadingSafeRelay] = useState(false);
   const [copiedEduUrl, setCopiedEduUrl] = useState(false);
   const [copiedShareUrl, setCopiedShareUrl] = useState(false);
   const [skipFeedback, setSkipFeedback] = useState<string | null>(null);
@@ -307,6 +317,9 @@ export function PlayerView({
     setStreamError(null);
     setAutoFallbackNote(null);
     setShowDownloadMenu(false);
+    setDriveResult(null);
+    setDriveError(null);
+    setSafeRelayData(null);
     setBrowserResolvedMode(false);
     setMuxSeekOffsetSec(0);
     setHlsFallbackToGen(false);
@@ -755,6 +768,9 @@ export function PlayerView({
         ? selectedRelayUrl
         : `/latest_version?id=${encodeURIComponent(video.videoId)}&itag=18&src=${encodeURIComponent(selectedRelayUrl)}`;
     }
+    if (engineMode === 'safe-relay') {
+      return safeRelayData?.methodB.streamUrl || safeRelayData?.methodB.hlsUrl || '';
+    }
     return '';
   }, [
     video,
@@ -763,6 +779,7 @@ export function PlayerView({
     selectedVideoItag,
     selectedAudioItag,
     selectedRelayUrl,
+    safeRelayData,
     optMode,
     muxSeekOffsetSec,
     hlsFallbackToGen,
@@ -997,7 +1014,10 @@ export function PlayerView({
     }
 
     const vEl = videoRef.current;
-    if (!vEl || engineMode !== 'hls' || !activeVideoSrc) return;
+    const isHlsPlay =
+      engineMode === 'hls' ||
+      (engineMode === 'safe-relay' && !safeRelayData?.methodB.streamUrl && Boolean(safeRelayData?.methodB.hlsUrl));
+    if (!vEl || !isHlsPlay || !activeVideoSrc) return;
 
     if (Hls.isSupported()) {
       const hls = new Hls({
@@ -1262,6 +1282,54 @@ export function PlayerView({
     );
   };
 
+  const handleActivateSafeRelay = async () => {
+    const targetId = video?.videoId || videoId;
+    setLoadingSafeRelay(true);
+    setStreamError(null);
+    setSelectedServerNum('auto');
+    try {
+      const res = await probeApi<SafeRelayResponse>(
+        `/api/kuro/safe-relay/${encodeURIComponent(targetId)}`,
+      );
+      setSafeRelayData(res.data);
+      if (res.data.methodB.available) {
+        setAutoFallbackNote(
+          `学校制限回避プロキシ中継 (${res.data.methodB.sourceLabel} · ${res.data.methodB.qualityLabel}) に接続しました`,
+        );
+        setEngineMode('safe-relay');
+      } else {
+        setAutoFallbackNote(
+          '外部プロキシリレーが制限されたため、保証済み Classroom / Edu Dual 再生へ切り替えました',
+        );
+        setEngineMode('edu-classroom');
+      }
+    } catch {
+      setEngineMode('edu-classroom');
+    } finally {
+      setLoadingSafeRelay(false);
+    }
+  };
+
+  const handleSaveToGoogleDrive = async (dlMode: 'progressive' | 'audio') => {
+    if (!video || driveUploading) return;
+    setShowDownloadMenu(false);
+    setDriveUploading(true);
+    setDriveError(null);
+    setDriveResult(null);
+    try {
+      const result = await uploadVideoToGoogleDrive({
+        videoId: video.videoId,
+        mode: dlMode,
+        title: translatedTitle || video.title,
+      });
+      setDriveResult(result);
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Google Drive 保存に失敗しました');
+    } finally {
+      setDriveUploading(false);
+    }
+  };
+
   const isEduMode =
     engineMode === 'edu-classroom' ||
     engineMode === 'edu-kahoot' ||
@@ -1502,11 +1570,20 @@ export function PlayerView({
             </button>
             <button
               type="button"
+              onClick={handleActivateSafeRelay}
+              disabled={loadingSafeRelay}
+              className="flex items-center gap-1.5 rounded-full bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>{loadingSafeRelay ? '中継接続中...' : '② プロキシ保護ミラー再生'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setEngineMode('edu-classroom')}
               className="flex items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
             >
               <GraduationCap className="h-3.5 w-3.5" />
-              <span>正規 Edu再生</span>
+              <span>① 正規 Edu再生</span>
             </button>
           </div>
         </div>
@@ -1732,7 +1809,7 @@ export function PlayerView({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900/50 px-4 py-2 text-xs">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-semibold text-emerald-800 dark:text-emerald-300">
-                  Edu再生:
+                  学校制限回避再生:
                 </span>
                 <button
                   type="button"
@@ -1743,7 +1820,18 @@ export function PlayerView({
                       : 'bg-white dark:bg-[#272727]'
                   }`}
                 >
-                  Classroom Edu
+                  ① Classroom Edu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEngineMode('edu-workspace')}
+                  className={`rounded-md px-2 py-1 font-medium ${
+                    engineMode === 'edu-workspace'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-white dark:bg-[#272727]'
+                  }`}
+                >
+                  NoCookie Dual
                 </button>
                 <button
                   type="button"
@@ -1758,11 +1846,11 @@ export function PlayerView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => runExternalAutoRecovery()}
-                  disabled={recoveringExternal}
-                  className="rounded-md bg-blue-600 px-2 py-1 font-medium text-white"
+                  onClick={handleActivateSafeRelay}
+                  disabled={loadingSafeRelay}
+                  className="rounded-md bg-sky-600 px-2.5 py-1 font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
                 >
-                  {recoveringExternal ? '復旧中...' : '外部サーバー再復旧'}
+                  {loadingSafeRelay ? '中継中...' : '② プロキシ保護ミラー再生'}
                 </button>
               </div>
               <button
@@ -1949,14 +2037,17 @@ export function PlayerView({
                     </button>
 
                     {showDownloadMenu && (
-                      <div className="absolute right-0 top-10 z-30 w-60 rounded-xl border border-zinc-200 dark:border-[#333333] bg-white dark:bg-[#222222] p-1.5 shadow-xl">
+                      <div className="absolute right-0 top-10 z-30 w-68 rounded-xl border border-zinc-200 dark:border-[#333333] bg-white dark:bg-[#222222] p-1.5 shadow-xl">
+                        <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#606060] dark:text-[#aaaaaa]">
+                          GoogleVideo プロキシ経由ダウンロード
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleDownload('mux')}
                           className="flex w-full flex-col rounded-lg px-3 py-2 text-left hover:bg-[#f2f2f2] dark:hover:bg-[#333333]"
                         >
                           <span className="text-xs font-semibold">高画質 MP4 (映像+音声)</span>
-                          <span className="font-mono text-[11px] opacity-70">4K / 1080p 結合</span>
+                          <span className="font-mono text-[11px] opacity-70">4K / 1080p FFmpeg結合</span>
                         </button>
                         {video.formatStreams.length > 0 && (
                           <button
@@ -1964,8 +2055,8 @@ export function PlayerView({
                             onClick={() => handleDownload('progressive')}
                             className="flex w-full flex-col rounded-lg px-3 py-2 text-left hover:bg-[#f2f2f2] dark:hover:bg-[#333333]"
                           >
-                            <span className="text-xs font-semibold">標準 MP4</span>
-                            <span className="font-mono text-[11px] opacity-70">高速単一保存</span>
+                            <span className="text-xs font-semibold">GoogleVideo 直結 MP4</span>
+                            <span className="font-mono text-[11px] opacity-70">高速プロキシ保存</span>
                           </button>
                         )}
                         {audioTracks.length > 0 && (
@@ -1978,11 +2069,86 @@ export function PlayerView({
                             <span className="font-mono text-[11px] opacity-70">BGM用高音質</span>
                           </button>
                         )}
+
+                        <div className="my-1 border-t border-zinc-200 dark:border-[#333333]" />
+                        <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                          Google Drive 経由クラウド保存
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveToGoogleDrive('progressive')}
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                        >
+                          <CloudUpload className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                          <div className="flex flex-col">
+                            <span className="text-xs font-semibold text-blue-700 dark:text-blue-300">
+                              Google Drive に保存 (MP4)
+                            </span>
+                            <span className="font-mono text-[10px] opacity-75">
+                              端末容量ゼロ · DriveからDL可
+                            </span>
+                          </div>
+                        </button>
+                        {audioTracks.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleSaveToGoogleDrive('audio')}
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                          >
+                            <CloudUpload className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <div className="flex flex-col">
+                              <span className="text-xs font-semibold">
+                                Google Drive に保存 (M4A音声)
+                              </span>
+                            </div>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
                 </div>
               </div>
+
+              {(driveUploading || driveResult || driveError) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/80 dark:bg-blue-950/25 px-4 py-2.5 text-xs">
+                  {driveUploading ? (
+                    <span className="flex items-center gap-2 font-medium text-blue-700 dark:text-blue-300">
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      Google Drive へプロキシ転送中...
+                    </span>
+                  ) : driveError ? (
+                    <span className="text-red-600 dark:text-red-400">{driveError}</span>
+                  ) : driveResult ? (
+                    <>
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-300 truncate">
+                        Google Drive に保存完了: {driveResult.name}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <a
+                          href={driveResult.webViewLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-3 py-1 font-semibold text-white hover:bg-blue-700"
+                        >
+                          <span>Driveで開く</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                        {driveResult.webContentLink && (
+                          <a
+                            href={driveResult.webContentLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-full bg-[#0f0f0f] dark:bg-white px-3 py-1 font-semibold text-white dark:text-black"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span>DriveからDL</span>
+                          </a>
+                        )}
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              )}
 
               {/* Rounded Server / Engine / Quality / ±10s Skip Strip */}
               <div className="flex flex-col gap-2.5 rounded-xl bg-[#f2f2f2] dark:bg-[#1f1f1f] p-3">
@@ -2084,14 +2250,18 @@ export function PlayerView({
                         { id: 'hls' as const, label: 'HLS' },
                         { id: 'progressive' as const, label: '標準MP4' },
                         { id: 'sync' as const, label: '4K同期' },
-                        { id: 'edu-classroom' as const, label: 'Classroom Edu' },
-                        { id: 'edu-kahoot' as const, label: 'Kahoot! Edu' },
+                        { id: 'edu-classroom' as const, label: '① Edu Dual' },
+                        { id: 'safe-relay-trigger' as const, label: '② 制限回避ミラー' },
                       ] as const
                     ).map((eng) => (
                       <button
                         key={eng.id}
                         type="button"
                         onClick={() => {
+                          if (eng.id === 'safe-relay-trigger') {
+                            handleActivateSafeRelay();
+                            return;
+                          }
                           setSelectedServerNum('auto');
                           if (videoRef.current?.currentTime) {
                             if (eng.id === 'mux') {
@@ -2103,12 +2273,12 @@ export function PlayerView({
                           setEngineMode(eng.id);
                         }}
                         className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                          engineMode === eng.id
+                          engineMode === eng.id || (eng.id === 'safe-relay-trigger' && engineMode === 'safe-relay')
                             ? 'bg-blue-600 text-white'
                             : 'text-[#606060] dark:text-[#aaaaaa] hover:text-[#0f0f0f] dark:hover:text-white'
                         }`}
                       >
-                        {eng.label}
+                        {eng.id === 'safe-relay-trigger' && loadingSafeRelay ? '中継接続中...' : eng.label}
                       </button>
                     ))}
                   </div>

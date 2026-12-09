@@ -26,6 +26,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   pixivR18Enabled: true,
   danmakuEnabled: true,
   danmakuOpacity: 0.9,
+  imageProxyCdn: 'local',
 };
 
 export function loadAppSettings(): AppSettings {
@@ -49,6 +50,15 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.danmakuOpacity === 'number' && parsed.danmakuOpacity >= 0.1 && parsed.danmakuOpacity <= 1
           ? parsed.danmakuOpacity
           : 0.9,
+      imageProxyCdn:
+        parsed.imageProxyCdn === 'wsrv' ||
+        parsed.imageProxyCdn === 'wp' ||
+        parsed.imageProxyCdn === 'weserv' ||
+        parsed.imageProxyCdn === 'wp2' ||
+        parsed.imageProxyCdn === 'ddg' ||
+        parsed.imageProxyCdn === 'local'
+          ? parsed.imageProxyCdn
+          : 'local',
     };
   } catch {
     return { ...DEFAULT_APP_SETTINGS };
@@ -61,6 +71,15 @@ export function saveAppSettings(next: AppSettings): AppSettings {
     ...next,
     customInvidiousUrl: (next.customInvidiousUrl || '').trim().replace(/\/+$/, ''),
     customZernioUrl: (next.customZernioUrl || '').trim().replace(/\/+$/, ''),
+    imageProxyCdn:
+      next.imageProxyCdn === 'wsrv' ||
+      next.imageProxyCdn === 'wp' ||
+      next.imageProxyCdn === 'weserv' ||
+      next.imageProxyCdn === 'wp2' ||
+      next.imageProxyCdn === 'ddg' ||
+      next.imageProxyCdn === 'local'
+        ? next.imageProxyCdn
+        : 'local',
   };
   if (typeof window !== 'undefined') {
     try {

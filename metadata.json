@@ -1,6 +1,6 @@
 {
-  "name": "KuroStream Invidious API",
-  "description": "Ultra-fast, 4K/HDR-capable Invidious-compatible REST API gateway, adaptive stream proxy, and developer console.",
+  "name": "寿司tube — YouTube・Pixiv・ニコニコ・漫画・YAJU & AI・高速プロキシ",
+  "description": "寿司tube — 15サーバーYouTube再生・GoogleVideo/Drive保存・Pixiv(R-18)・ニコニコ動画5サーバー・漫画リーダー(wsrv.nl/i0.wp.com対応)・YAJU & AI・5サーバー高速プロキシ・Scratchエクスプローラー統合アプリ",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

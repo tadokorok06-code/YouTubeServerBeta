@@ -8,7 +8,6 @@ import {
   Heart,
   RefreshCw,
   Rows3,
-  Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -18,11 +17,17 @@ import type {
   MangaListResponse,
   MangaSource,
 } from '../types/invidious';
-import { probeApi, toProxyImageUrl } from '../lib/api';
+import {
+  IMAGE_PROXY_CDN_LIST,
+  nextFallbackImageUrl,
+  probeApi,
+  toDirectCdnImageUrl,
+} from '../lib/api';
 import { useAppSettings } from '../lib/appSettings';
 import { formatSafeDate } from '../lib/dateFormat';
 import { toggleFavoriteManga, useFavorites } from '../lib/favorites';
 import { translateTagsMap, translateTexts } from '../lib/translator';
+import { PredictiveSearchInput } from './PredictiveSearchInput';
 
 interface MangaViewProps {
   externalSearchQuery?: string;
@@ -48,7 +53,7 @@ const QUICK_TAGS = [
 ] as const;
 
 export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaViewProps) {
-  const [settings] = useAppSettings();
+  const [settings, updateSettings] = useAppSettings();
   const favorites = useFavorites();
 
   const [source, setSource] = useState<'all' | MangaSource>('all');
@@ -174,10 +179,10 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
       if (next) {
         const preload = new Image();
         preload.referrerPolicy = 'no-referrer';
-        preload.src = toProxyImageUrl(next);
+        preload.src = toDirectCdnImageUrl(next, settings.imageProxyCdn);
       }
     }
-  }, [readerDetail, pageIdx]);
+  }, [readerDetail, pageIdx, settings.imageProxyCdn]);
 
   // Keyboard support inside reader
   useEffect(() => {
@@ -232,42 +237,20 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
             </div>
           </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              submitSearch();
+          <PredictiveSearchInput
+            platform="manga"
+            value={queryInput}
+            onChange={setQueryInput}
+            onSubmit={(term) => submitSearch(term)}
+            onClear={() => {
+              setActiveQuery('');
+              setPage(1);
             }}
-            className="flex flex-1 min-w-[240px] max-w-lg items-center rounded-full border border-zinc-300 dark:border-[#303030] bg-[#f8f8f8] dark:bg-[#121212] overflow-hidden"
-          >
-            <input
-              type="text"
-              value={queryInput}
-              onChange={(e) => setQueryInput(e.target.value)}
-              placeholder="作品名・漫画Raw・サークル・タグを検索..."
-              className="h-11 flex-1 min-w-0 bg-transparent px-4 text-sm text-[#0f0f0f] dark:text-[#f1f1f1] focus:outline-none"
-            />
-            {queryInput && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQueryInput('');
-                  setActiveQuery('');
-                  setPage(1);
-                }}
-                aria-label="クリア"
-                className="flex h-11 w-10 shrink-0 items-center justify-center text-[#606060] hover:text-[#0f0f0f] dark:text-[#aaaaaa] dark:hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-            <button
-              type="submit"
-              className="flex h-11 items-center gap-1.5 bg-[#ff0033] px-5 text-xs sm:text-sm font-semibold text-white hover:opacity-90 shrink-0"
-            >
-              <Search className="h-4 w-4" />
-              <span>検索</span>
-            </button>
-          </form>
+            placeholder="作品名・漫画Raw・サークル・タグを検索..."
+            wrapperClassName="relative flex-1 min-w-[240px] max-w-lg"
+            formClassName="flex h-11 w-full items-center rounded-full border border-zinc-300 dark:border-[#303030] bg-[#f8f8f8] dark:bg-[#121212] overflow-hidden focus-within:border-[#ff0033]"
+            submitClassName="flex h-11 items-center gap-1.5 bg-[#ff0033] px-5 text-xs sm:text-sm font-semibold text-white hover:opacity-90 shrink-0"
+          />
         </div>
 
         {/* Source Switcher + Quick Tag Filter */}
@@ -307,6 +290,26 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                 #{tag}
               </button>
             ))}
+
+            <div className="flex flex-wrap items-center gap-1 rounded-2xl bg-[#f2f2f2] dark:bg-[#272727] p-1 text-[11px] shrink-0">
+              {IMAGE_PROXY_CDN_LIST.map((cdn) => (
+                <button
+                  key={cdn.id}
+                  type="button"
+                  onClick={() => {
+                    setBrokenThumbs({});
+                    updateSettings({ imageProxyCdn: cdn.id });
+                  }}
+                  className={`min-h-[34px] rounded-xl px-2.5 font-semibold transition-colors whitespace-nowrap ${
+                    settings.imageProxyCdn === cdn.id
+                      ? 'bg-[#ff0033] text-white'
+                      : 'text-[#606060] dark:text-[#aaaaaa] hover:text-[#0f0f0f] dark:hover:text-white'
+                  }`}
+                >
+                  {cdn.label}
+                </button>
+              ))}
+            </div>
 
             <button
               type="button"
@@ -376,13 +379,24 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                   >
                     {!brokenThumbs[item.id] ? (
                       <img
-                        src={toProxyImageUrl(item.coverUrl)}
+                        key={`${item.id}-${settings.imageProxyCdn}`}
+                        src={toDirectCdnImageUrl(item.coverUrl, settings.imageProxyCdn)}
                         alt={displayTitle}
                         loading="lazy"
                         referrerPolicy="no-referrer"
-                        onError={() =>
-                          setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }))
-                        }
+                        onError={(e) => {
+                          const el = e.currentTarget;
+                          const next = nextFallbackImageUrl(
+                            item.coverUrl,
+                            el.getAttribute('src') || el.src,
+                            settings.imageProxyCdn,
+                          );
+                          if (next) {
+                            el.src = next;
+                          } else {
+                            setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }));
+                          }
+                        }}
                         className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                       />
                     ) : (
@@ -596,10 +610,22 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                 </button>
 
                 <img
-                  key={readerDetail.pages[pageIdx]}
-                  src={toProxyImageUrl(readerDetail.pages[pageIdx])}
+                  key={`${readerDetail.pages[pageIdx]}-${settings.imageProxyCdn}`}
+                  src={toDirectCdnImageUrl(readerDetail.pages[pageIdx], settings.imageProxyCdn)}
                   alt={`${displayReaderTitle} - p.${pageIdx + 1}`}
                   referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const el = e.currentTarget;
+                    const raw = readerDetail.pages[pageIdx];
+                    const next = nextFallbackImageUrl(
+                      raw,
+                      el.getAttribute('src') || el.src,
+                      settings.imageProxyCdn,
+                    );
+                    if (next) {
+                      el.src = next;
+                    }
+                  }}
                   className="max-h-[calc(100vh-110px)] w-auto max-w-full object-contain"
                 />
 
@@ -623,11 +649,22 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
               <div className="flex w-full max-w-3xl flex-col items-center gap-2 py-4 px-2">
                 {readerDetail.pages.map((src, idx) => (
                   <img
-                    key={`${src}-${idx}`}
-                    src={toProxyImageUrl(src)}
+                    key={`${src}-${idx}-${settings.imageProxyCdn}`}
+                    src={toDirectCdnImageUrl(src, settings.imageProxyCdn)}
                     alt={`Page ${idx + 1}`}
                     loading="lazy"
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const el = e.currentTarget;
+                      const next = nextFallbackImageUrl(
+                        src,
+                        el.getAttribute('src') || el.src,
+                        settings.imageProxyCdn,
+                      );
+                      if (next) {
+                        el.src = next;
+                      }
+                    }}
                     className="w-full h-auto rounded bg-zinc-900"
                   />
                 ))}

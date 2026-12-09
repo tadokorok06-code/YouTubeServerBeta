@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  Blocks,
   BookOpen,
   Code2,
   Flame,
@@ -15,8 +16,11 @@ import {
   Moon,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   Tv,
+  UserCheck,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -36,10 +40,14 @@ import { MangaView } from './components/MangaView';
 import { ProxyView } from './components/ProxyView';
 import { FavoritesView } from './components/FavoritesView';
 import { SettingsModal } from './components/SettingsModal';
+import { AiChatView } from './components/AiChatView';
+import { ScratchView } from './components/ScratchView';
+import { AuthModal } from './components/AuthModal';
 import { probeApi } from './lib/api';
 import { useAppSettings } from './lib/appSettings';
 import { useFavorites } from './lib/favorites';
-import type { MangaSource, ProxySuggestResponse } from './types/invidious';
+import { fetchCurrentUser, subscribeAuthUpdates } from './lib/auth';
+import type { AuthUser, MangaSource, ProxySuggestResponse } from './types/invidious';
 
 type ActiveTab =
   | 'portal'
@@ -47,9 +55,11 @@ type ActiveTab =
   | 'trending'
   | 'player'
   | 'channel'
+  | 'ai'
   | 'pixiv'
   | 'niconico'
   | 'manga'
+  | 'scratch'
   | 'proxy'
   | 'favorites'
   | 'nodes'
@@ -82,6 +92,7 @@ export default function App() {
   const [submittedPixivQuery, setSubmittedPixivQuery] = useState('');
   const [submittedNicoQuery, setSubmittedNicoQuery] = useState('');
   const [submittedMangaQuery, setSubmittedMangaQuery] = useState('');
+  const [submittedScratchQuery, setSubmittedScratchQuery] = useState('');
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
@@ -90,6 +101,8 @@ export default function App() {
   const isComposingRef = useRef(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [settings] = useAppSettings();
   const favorites = useFavorites();
 
@@ -98,6 +111,11 @@ export default function App() {
     if (dark) root.classList.add('dark');
     else root.classList.remove('dark');
   }, [dark]);
+
+  useEffect(() => {
+    fetchCurrentUser().then((u) => setCurrentUser(u));
+    return subscribeAuthUpdates((u) => setCurrentUser(u));
+  }, []);
 
   const totalFavoritesCount =
     favorites.youtubeVideos.length +
@@ -118,10 +136,7 @@ export default function App() {
     }
     suggestTimerRef.current = window.setTimeout(async () => {
       try {
-        const endpoint =
-          searchPlatform === 'youtube'
-            ? `/api/v1/search/suggestions?q=${encodeURIComponent(trimmed)}`
-            : `/api/proxy/suggest?q=${encodeURIComponent(trimmed)}`;
+        const endpoint = `/api/suggest?platform=${encodeURIComponent(searchPlatform)}&q=${encodeURIComponent(trimmed)}`;
         const res = await probeApi<{ suggestions?: string[] } & Partial<ProxySuggestResponse>>(
           endpoint,
         );
@@ -132,7 +147,7 @@ export default function App() {
       } catch {
         setSuggestions([]);
       }
-    }, 130);
+    }, 110);
   };
 
   const handleHeaderSearchSubmit = (overrideTerm?: string) => {
@@ -154,6 +169,9 @@ export default function App() {
     } else if (searchPlatform === 'manga') {
       setSubmittedMangaQuery(finalTerm);
       setActiveTab('manga');
+    } else if (searchPlatform === 'scratch') {
+      setSubmittedScratchQuery(finalTerm);
+      setActiveTab('scratch');
     } else {
       setSubmittedYtQuery(finalTerm);
       setActiveTab('explorer');
@@ -165,6 +183,7 @@ export default function App() {
     if (tab === 'pixiv') setSearchPlatform('pixiv');
     else if (tab === 'niconico') setSearchPlatform('niconico');
     else if (tab === 'manga') setSearchPlatform('manga');
+    else if (tab === 'scratch') setSearchPlatform('scratch');
     else if (tab === 'proxy') setSearchPlatform('proxy');
     else if (tab === 'explorer' || tab === 'trending' || tab === 'channel') {
       setSearchPlatform('youtube');
@@ -190,6 +209,9 @@ export default function App() {
     } else if (platform === 'manga') {
       setSubmittedMangaQuery(query);
       setActiveTab('manga');
+    } else if (platform === 'scratch') {
+      setSubmittedScratchQuery(query);
+      setActiveTab('scratch');
     } else {
       setSubmittedYtQuery(query);
       setActiveTab('explorer');
@@ -264,9 +286,11 @@ export default function App() {
   ];
 
   const guidePlatforms = [
+    { id: 'ai' as const, label: 'YAJU & AI', icon: Sparkles, accent: '#2563eb' },
     { id: 'pixiv' as const, label: 'Pixiv / R-18', icon: ImageIcon, accent: '#0096fa' },
     { id: 'niconico' as const, label: 'ニコニコ動画', icon: Tv, accent: undefined },
     { id: 'manga' as const, label: '漫画 / Raw (広告なし)', icon: BookOpen, accent: '#ff0033' },
+    { id: 'scratch' as const, label: 'Scratch Explorer', icon: Blocks, accent: '#f59e0b' },
     { id: 'proxy' as const, label: '全画面プロキシブラウザ', icon: Globe, accent: '#2563eb' },
   ];
 
@@ -351,6 +375,7 @@ export default function App() {
               <option value="pixiv">Pixiv</option>
               <option value="niconico">ニコニコ</option>
               <option value="manga">漫画</option>
+              <option value="scratch">Scratch</option>
             </select>
 
             <div className="relative flex flex-1 min-w-0 items-center">
@@ -399,7 +424,9 @@ export default function App() {
                         ? 'ニコニコ動画・sm番号...'
                         : searchPlatform === 'manga'
                           ? '漫画タイトル・漫画Raw検索...'
-                          : 'YouTube動画を検索...'
+                          : searchPlatform === 'scratch'
+                            ? 'Scratch 作品・@ユーザー・ID...'
+                            : 'YouTube動画を検索...'
                 }
                 className="h-11 w-full rounded-l-full sm:rounded-l-none border border-zinc-300 dark:border-[#303030] bg-white dark:bg-[#121212] pl-4 pr-9 text-sm text-[#0f0f0f] dark:text-[#f1f1f1] placeholder:text-[#606060] dark:placeholder:text-[#888888] focus:border-blue-500 focus:outline-none"
               />
@@ -455,8 +482,28 @@ export default function App() {
           )}
         </div>
 
-        {/* Right Actions: Favorites + Auto-Translate/Settings + Dark Mode */}
+        {/* Right Actions: Account + Favorites + Auto-Translate/Settings + Dark Mode */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAuthOpen(true)}
+            title={currentUser ? `${currentUser.username} (アカウント設定)` : 'アカウント登録・ログイン'}
+            className={`flex h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              currentUser
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25'
+                : 'bg-[#f2f2f2] dark:bg-[#272727] hover:bg-[#e5e5e5] dark:hover:bg-[#3a3a3a]'
+            }`}
+          >
+            {currentUser ? (
+              <UserCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <UserPlus className="h-4 w-4" />
+            )}
+            <span className="hidden sm:inline max-w-[100px] truncate">
+              {currentUser ? currentUser.username : 'ログイン'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => navigateTab('favorites')}
@@ -504,6 +551,12 @@ export default function App() {
       </header>
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <AuthModal
+        open={authOpen}
+        user={currentUser}
+        onClose={() => setAuthOpen(false)}
+        onUserChanged={setCurrentUser}
+      />
 
       {/* iPad & Mobile Slide-Over Navigation Drawer (< 1024px) */}
       {mobileDrawerOpen && (
@@ -667,14 +720,15 @@ export default function App() {
         {/* iPad & Mobile Touch Bottom Navigation Bar (< 1024px) */}
         <nav
           aria-label="タッチナビゲーション"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 border-t border-zinc-200 dark:border-[#272727] bg-white/95 dark:bg-[#0f0f0f]/95 backdrop-blur-sm grid grid-cols-5"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 border-t border-zinc-200 dark:border-[#272727] bg-white/95 dark:bg-[#0f0f0f]/95 backdrop-blur-sm grid grid-cols-6"
         >
           {(
             [
               { id: 'portal' as const, label: 'ポータル', icon: LayoutGrid },
               { id: 'explorer' as const, label: 'YouTube', icon: Home },
-              { id: 'pixiv' as const, label: 'Pixiv', icon: ImageIcon },
+              { id: 'ai' as const, label: 'YAJU AI', icon: Sparkles },
               { id: 'niconico' as const, label: 'ニコニコ', icon: Tv },
+              { id: 'scratch' as const, label: 'Scratch', icon: Blocks },
               { id: 'proxy' as const, label: 'ブラウザ', icon: Globe },
             ] as const
           ).map((item) => {
@@ -686,12 +740,12 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => navigateTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
+                className={`flex flex-col items-center justify-center gap-1 text-[10px] sm:text-[11px] font-medium ${
                   isActive ? 'text-[#ff0033]' : 'text-[#606060] dark:text-[#aaaaaa]'
                 }`}
               >
                 <Icon className="h-5 w-5" />
-                <span>{item.label}</span>
+                <span className="truncate max-w-full px-0.5">{item.label}</span>
               </button>
             );
           })}
@@ -753,6 +807,10 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'ai' && (
+            <AiChatView onOpenProxyUrl={handleOpenProxyBookmark} />
+          )}
+
           {activeTab === 'niconico' && (
             <NiconicoView
               externalSearchQuery={submittedNicoQuery}
@@ -766,6 +824,8 @@ export default function App() {
               initialMangaRef={selectedMangaRef}
             />
           )}
+
+          {activeTab === 'scratch' && <ScratchView externalSearchQuery={submittedScratchQuery} />}
 
           {activeTab === 'proxy' && (
             <ProxyView
@@ -788,6 +848,29 @@ export default function App() {
           {activeTab === 'nodes' && <NodesView />}
 
           {activeTab === 'console' && <ApiConsoleView initialEndpoint={consoleEndpoint} />}
+
+          {/* Minimal Project Metadata Footer */}
+          {activeTab !== 'ai' && (
+            <footer className="mt-10 border-t border-zinc-200/80 dark:border-[#242428] pt-5 pb-2 flex flex-wrap items-center justify-between gap-3 text-xs text-[#606060] dark:text-[#8e8e98]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-semibold text-[#0f0f0f] dark:text-[#e5e5ea]">寿司tube</span>
+                <span aria-hidden="true">·</span>
+                <span>製作者: 寿司</span>
+                <span aria-hidden="true">·</span>
+                <span>概要: 6ch民</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono">Port 3000</span>
+              </div>
+              <a
+                href="https://github.com/tadokorok06-code/sushi-tool-app"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-mono hover:text-[#0f0f0f] dark:hover:text-white underline-offset-2 hover:underline"
+              >
+                github.com/tadokorok06-code/sushi-tool-app
+              </a>
+            </footer>
+          )}
         </main>
       </div>
     </div>

@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Flame, Languages, RefreshCw, ShieldCheck, Tv, X } from 'lucide-react';
+import { ExternalLink, Flame, Info, Languages, RefreshCw, ShieldCheck, Tv, X } from 'lucide-react';
 import {
   DEFAULT_APP_SETTINGS,
   TRANSLATION_LANG_OPTIONS,
   useAppSettings,
 } from '../lib/appSettings';
 import type { StreamConfigStatus, TargetTranslationLang } from '../types/invidious';
-import { probeApi } from '../lib/api';
+import { IMAGE_PROXY_CDN_LIST, probeApi } from '../lib/api';
 
 interface SettingsModalProps {
   open: boolean;
@@ -228,6 +228,34 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               </button>
             </form>
 
+            <div className="flex flex-col gap-2.5 pt-2 border-t border-zinc-200/70 dark:border-[#2a2a2a]">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                <div>
+                  <span className="text-xs font-semibold block">Pixiv / 漫画 画像プロキシ切替 (全6系統)</span>
+                  <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa]">
+                    独自 / wsrv.nl / i0.wp.com / weserv.nl / i2.wp.com / DDG画像 を切替（失敗時は6系統へ自動フォールバック）
+                  </span>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {IMAGE_PROXY_CDN_LIST.map((cdnOpt) => (
+                  <button
+                    key={cdnOpt.id}
+                    type="button"
+                    onClick={() => updateSettings({ imageProxyCdn: cdnOpt.id })}
+                    className={`min-h-[36px] rounded-full px-3 text-xs font-semibold transition-colors ${
+                      settings.imageProxyCdn === cdnOpt.id
+                        ? 'bg-sky-600 text-white'
+                        : 'border border-zinc-300 dark:border-[#3a3a3a] bg-white dark:bg-[#222222] text-[#0f0f0f] dark:text-[#f1f1f1]'
+                    }`}
+                  >
+                    {cdnOpt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-zinc-200/70 dark:border-[#2a2a2a]">
               <div className="flex items-center gap-2">
                 <Tv className="h-4 w-4 text-[#0f0f0f] dark:text-white" />
@@ -338,12 +366,43 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             </form>
           </section>
 
-          <div className="flex items-center gap-2 text-xs text-[#606060] dark:text-[#aaaaaa]">
-            <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>
-              Edu再生は正規 <code className="font-mono">youtubeeducation.com</code> を使用し、iPad・パソコンの両方で快適に動作します。
-            </span>
-          </div>
+          {/* Section 4: About / Repository / Port 3000 */}
+          <section className="flex flex-col gap-2.5 rounded-xl border border-zinc-200 dark:border-[#2a2a2a] bg-[#f8f8f8] dark:bg-[#121212] p-4 text-xs">
+            <div className="flex items-center gap-2">
+              <Info className="h-4 w-4 text-[#606060] dark:text-[#aaaaaa] shrink-0" />
+              <h3 className="text-sm font-semibold text-[#0f0f0f] dark:text-white">
+                プロジェクト情報
+              </h3>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <div className="rounded-lg border border-zinc-200/80 dark:border-[#2a2a2a] bg-white dark:bg-[#181818] px-3 py-2">
+                <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa] block">製作者</span>
+                <span className="font-semibold text-[#0f0f0f] dark:text-white">寿司</span>
+              </div>
+              <div className="rounded-lg border border-zinc-200/80 dark:border-[#2a2a2a] bg-white dark:bg-[#181818] px-3 py-2">
+                <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa] block">概要</span>
+                <span className="font-semibold text-[#0f0f0f] dark:text-white">6ch民</span>
+              </div>
+              <div className="rounded-lg border border-zinc-200/80 dark:border-[#2a2a2a] bg-white dark:bg-[#181818] px-3 py-2">
+                <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa] block">起動ポート</span>
+                <span className="font-mono font-semibold text-[#0f0f0f] dark:text-white">Port 3000</span>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa]">
+                Edu再生は正規 <code className="font-mono">youtubeeducation.com</code> を使用しています。
+              </span>
+              <a
+                href="https://github.com/tadokorok06-code/sushi-tool-app"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                <span>github.com/tadokorok06-code/sushi-tool-app</span>
+                <ExternalLink className="h-3 w-3 shrink-0" />
+              </a>
+            </div>
+          </section>
         </div>
       </div>
     </div>

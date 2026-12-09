@@ -1,4 +1,5 @@
-import type { ApiProbeResult, VideoResponse } from '../types/invidious';
+import type { ApiProbeResult, ImageProxyCdn, VideoResponse } from '../types/invidious';
+import { loadAppSettings } from './appSettings';
 
 export async function probeApi<T>(
   path: string,
@@ -173,13 +174,95 @@ export function extractVideoId(input: string): string {
   return trimmed;
 }
 
-export function toProxyImageUrl(rawUrl?: string, serverNum: 1 | 2 | 3 = 2): string {
+// Keep existing exports untouched above...
+export const IMAGE_PROXY_CDN_ORDER: ImageProxyCdn[] = [
+  'local',
+  'wsrv',
+  'wp',
+  'weserv',
+  'wp2',
+  'ddg',
+];
+
+export const IMAGE_PROXY_CDN_LIST: { id: ImageProxyCdn; label: string }[] = [
+  { id: 'local', label: '独自' },
+  { id: 'wsrv', label: 'wsrv.nl' },
+  { id: 'wp', label: 'i0.wp.com' },
+  { id: 'weserv', label: 'weserv.nl' },
+  { id: 'wp2', label: 'i2.wp.com' },
+  { id: 'ddg', label: 'DDG画像' },
+];
+
+export function buildCdnImageProxyUrl(rawUrl: string, cdn: ImageProxyCdn): string {
+  const clean = rawUrl.trim();
+  if (!clean) return '';
+  if (cdn === 'wsrv') {
+    return `https://wsrv.nl/?url=${encodeURIComponent(clean)}&n=-1`;
+  }
+  if (cdn === 'weserv') {
+    return `https://images.weserv.nl/?url=${encodeURIComponent(clean)}&n=-1`;
+  }
+  if (cdn === 'wp') {
+    const withoutProto = clean.replace(/^https?:\/\//i, '');
+    return `https://i0.wp.com/${withoutProto}`;
+  }
+  if (cdn === 'wp2') {
+    const withoutProto = clean.replace(/^https?:\/\//i, '');
+    return `https://i2.wp.com/${withoutProto}`;
+  }
+  if (cdn === 'ddg') {
+    return `https://external-content.duckduckgo.com/iu/?u=${encodeURIComponent(clean)}`;
+  }
+  return clean;
+}
+
+export function unwrapImageProxyTarget(maybeProxied: string): string {
+  if (!maybeProxied.startsWith('/api/')) return maybeProxied;
+  try {
+    const u = new URL(maybeProxied, 'http://localhost');
+    const inner = u.searchParams.get('url');
+    return inner || maybeProxied;
+  } catch {
+    return maybeProxied;
+  }
+}
+
+export function toProxyImageUrl(
+  rawUrl?: string,
+  serverNum: 1 | 2 | 3 | 4 | 5 = 2,
+  cdnOverride?: ImageProxyCdn,
+): string {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   const trimmed = rawUrl.trim();
   if (!trimmed) return '';
-  if (trimmed.startsWith('/api/') || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+  if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
     return trimmed;
   }
+
+  const cdn = cdnOverride ?? loadAppSettings().imageProxyCdn;
+
+  if (trimmed.startsWith('/api/pixiv/image-proxy') || trimmed.startsWith('/api/manga/image-proxy')) {
+    try {
+      const parsed = new URL(trimmed, 'http://localhost');
+      const targetUrl = parsed.searchParams.get('url');
+      if (targetUrl && cdn !== 'local') {
+        parsed.searchParams.set('cdn', cdn);
+        return `${parsed.pathname}?${parsed.searchParams.toString()}`;
+      }
+      if (cdn === 'local') {
+        parsed.searchParams.delete('cdn');
+        return `${parsed.pathname}?${parsed.searchParams.toString()}`;
+      }
+    } catch {
+      // keep trimmed
+    }
+    return trimmed;
+  }
+
+  if (trimmed.startsWith('/api/')) {
+    return trimmed;
+  }
+
   const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
   if (!/^https?:\/\//i.test(normalized)) return trimmed;
   try {
@@ -193,7 +276,8 @@ export function toProxyImageUrl(rawUrl?: string, serverNum: 1 | 2 | 3 = 2): stri
       return `/api/v1/media-proxy?url=${encodeURIComponent(normalized)}`;
     }
     if (host.endsWith('pximg.net') || host.endsWith('donmai.us') || host.endsWith('yande.re')) {
-      return `/api/pixiv/image-proxy?url=${encodeURIComponent(normalized)}`;
+      const cdnParam = cdn !== 'local' ? `&cdn=${cdn}` : '';
+      return `/api/pixiv/image-proxy?url=${encodeURIComponent(normalized)}${cdnParam}`;
     }
     if (
       host.endsWith('momon-ga.com') ||
@@ -203,13 +287,46 @@ export function toProxyImageUrl(rawUrl?: string, serverNum: 1 | 2 | 3 = 2): stri
       host.endsWith('rawkuma.net') ||
       host.endsWith('rawkuma.com')
     ) {
-      return `/api/manga/image-proxy?url=${encodeURIComponent(normalized)}`;
+      const cdnParam = cdn !== 'local' ? `&cdn=${cdn}` : '';
+      return `/api/manga/image-proxy?url=${encodeURIComponent(normalized)}${cdnParam}`;
     }
     if (host.endsWith('nimg.jp') || host.endsWith('nicovideo.jp')) {
       return `/api/niconico/thumbnail-proxy?url=${encodeURIComponent(normalized)}`;
+    }
+    if (host.endsWith('scratch.mit.edu') || host.endsWith('turbowarp.org')) {
+      return `/api/scratch/asset-proxy?url=${encodeURIComponent(normalized)}`;
     }
     return `/api/proxy/asset?srv=${serverNum}&url=${encodeURIComponent(normalized)}`;
   } catch {
     return trimmed;
   }
 }
+
+export function toDirectCdnImageUrl(
+  rawUrl?: string,
+  cdn: ImageProxyCdn = loadAppSettings().imageProxyCdn,
+): string {
+  if (!rawUrl) return '';
+  const target = unwrapImageProxyTarget(rawUrl);
+  if (!/^https?:\/\//i.test(target)) return toProxyImageUrl(rawUrl, 2, cdn);
+  if (cdn !== 'local') {
+    return buildCdnImageProxyUrl(target, cdn);
+  }
+  return toProxyImageUrl(rawUrl, 2, 'local');
+}
+
+export function nextFallbackImageUrl(
+  rawUrl: string,
+  currentSrc: string,
+  preferredCdn: ImageProxyCdn,
+): string | null {
+  const candidates = [preferredCdn, ...IMAGE_PROXY_CDN_ORDER.filter((c) => c !== preferredCdn)];
+  const urls = candidates.map((c) => toDirectCdnImageUrl(rawUrl, c));
+  const localApiUrl = toProxyImageUrl(rawUrl, 2, 'local');
+  if (!urls.includes(localApiUrl)) urls.push(localApiUrl);
+  const idx = urls.findIndex((u) => u === currentSrc || currentSrc.endsWith(u));
+  if (idx >= 0 && idx + 1 < urls.length) return urls[idx + 1];
+  if (idx < 0 && urls.length > 0 && currentSrc !== urls[0]) return urls[0];
+  return null;
+}
+

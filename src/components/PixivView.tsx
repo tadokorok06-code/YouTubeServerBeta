@@ -20,11 +20,18 @@ import type {
   PixivIllustItem,
   PixivSearchResponse,
 } from '../types/invidious';
-import { probeApi, toProxyImageUrl } from '../lib/api';
+import {
+  IMAGE_PROXY_CDN_LIST,
+  nextFallbackImageUrl,
+  probeApi,
+  toDirectCdnImageUrl,
+  toProxyImageUrl,
+} from '../lib/api';
 import { useAppSettings } from '../lib/appSettings';
 import { formatSafeDate } from '../lib/dateFormat';
 import { toggleFavoritePixivIllust, useFavorites } from '../lib/favorites';
 import { translateTagsMap, translateTexts } from '../lib/translator';
+import { PredictiveSearchInput } from './PredictiveSearchInput';
 
 interface PixivViewProps {
   externalSearchQuery?: string;
@@ -319,43 +326,21 @@ export function PixivView({
             </div>
           </div>
 
-          {/* Search Form */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              submitSearch();
+          {/* Search Form with Real-Time Predictive Suggest */}
+          <PredictiveSearchInput
+            platform="pixiv"
+            value={queryInput}
+            onChange={setQueryInput}
+            onSubmit={(term) => submitSearch(term)}
+            onClear={() => {
+              setActiveQuery('');
+              setTab('ranking');
             }}
-            className="flex flex-1 min-w-[220px] max-w-md items-center rounded-full border border-zinc-300 dark:border-[#303030] bg-[#f8f8f8] dark:bg-[#121212] overflow-hidden"
-          >
-            <input
-              type="text"
-              value={queryInput}
-              onChange={(e) => setQueryInput(e.target.value)}
-              placeholder="Pixivタグ・作品名で検索 (例: 初音ミク)"
-              className="h-11 flex-1 min-w-0 bg-transparent px-4 text-sm text-[#0f0f0f] dark:text-[#f1f1f1] focus:outline-none"
-            />
-            {queryInput && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQueryInput('');
-                  setActiveQuery('');
-                  setTab('ranking');
-                }}
-                className="flex h-11 w-10 shrink-0 items-center justify-center text-[#606060] hover:text-[#0f0f0f] dark:text-[#aaaaaa] dark:hover:text-white"
-                aria-label="クリア"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-            <button
-              type="submit"
-              className="flex h-11 items-center gap-1.5 bg-[#0096fa] px-5 text-xs font-semibold text-white hover:bg-[#0084dc] transition-colors shrink-0"
-            >
-              <Search className="h-4 w-4" />
-              <span>検索</span>
-            </button>
-          </form>
+            placeholder="Pixivタグ・作品名で検索 (例: 初音ミク)"
+            wrapperClassName="relative flex-1 min-w-[220px] max-w-md"
+            formClassName="flex h-11 w-full items-center rounded-full border border-zinc-300 dark:border-[#303030] bg-[#f8f8f8] dark:bg-[#121212] overflow-hidden focus-within:border-[#0096fa]"
+            submitClassName="flex h-11 items-center gap-1.5 bg-[#0096fa] px-5 text-xs font-semibold text-white hover:bg-[#0084dc] transition-colors shrink-0"
+          />
 
           {/* Age Filter + Blur Toggle */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -397,6 +382,28 @@ export function PixivView({
               {blurR18 ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               <span>{blurR18 ? 'ぼかし ON' : 'ぼかし OFF'}</span>
             </button>
+
+            <div className="flex flex-wrap items-center gap-1 rounded-2xl bg-[#f2f2f2] dark:bg-[#272727] p-1 text-[11px]">
+              {IMAGE_PROXY_CDN_LIST.map((cdn) => (
+                <button
+                  key={cdn.id}
+                  type="button"
+                  onClick={() => {
+                    setBrokenImages({});
+                    setModalImgFailed(false);
+                    updateSettings({ imageProxyCdn: cdn.id });
+                  }}
+                  title={`画像プロキシを ${cdn.label} に切替`}
+                  className={`min-h-[34px] rounded-xl px-2.5 font-semibold transition-colors whitespace-nowrap ${
+                    settings.imageProxyCdn === cdn.id
+                      ? 'bg-[#0096fa] text-white'
+                      : 'text-[#606060] dark:text-[#aaaaaa] hover:text-[#0f0f0f] dark:hover:text-white'
+                  }`}
+                >
+                  {cdn.label}
+                </button>
+              ))}
+            </div>
 
             <button
               type="button"
@@ -505,16 +512,25 @@ export function PixivView({
                   >
                     {!isBroken ? (
                       <img
-                        src={toProxyImageUrl(item.thumbUrl)}
+                        key={`${item.id}-${settings.imageProxyCdn}`}
+                        src={toDirectCdnImageUrl(item.thumbUrl, settings.imageProxyCdn)}
                         alt={displayTitle}
                         loading="lazy"
                         referrerPolicy="no-referrer"
                         onError={(e) => {
                           const imgEl = e.currentTarget;
-                          const proxiedFallback = fallbackUrl ? toProxyImageUrl(fallbackUrl) : '';
-                          if (proxiedFallback && !imgEl.dataset.retried) {
-                            imgEl.dataset.retried = '1';
-                            imgEl.src = proxiedFallback;
+                          const phase = imgEl.dataset.fallbackPhase || 'thumb';
+                          const currentTarget = phase === 'regular' && fallbackUrl ? fallbackUrl : item.thumbUrl;
+                          const nextSrc = nextFallbackImageUrl(
+                            currentTarget,
+                            imgEl.getAttribute('src') || imgEl.src,
+                            settings.imageProxyCdn,
+                          );
+                          if (nextSrc) {
+                            imgEl.src = nextSrc;
+                          } else if (phase === 'thumb' && fallbackUrl) {
+                            imgEl.dataset.fallbackPhase = 'regular';
+                            imgEl.src = toDirectCdnImageUrl(fallbackUrl, settings.imageProxyCdn);
                           } else {
                             setBrokenImages((prev) => ({ ...prev, [item.id]: true }));
                           }
@@ -658,18 +674,28 @@ export function PixivView({
             <div className="relative flex flex-1 items-center justify-center bg-black min-h-[260px] lg:min-h-[540px] overflow-hidden">
               {currentModalPage && !modalImgFailed ? (
                 <img
-                  key={`${selectedDetail.id}-${activePageIdx}-${currentModalPage.regularUrl}`}
-                  src={toProxyImageUrl(currentModalPage.regularUrl || currentModalPage.originalUrl)}
+                  key={`${selectedDetail.id}-${activePageIdx}-${currentModalPage.regularUrl}-${settings.imageProxyCdn}`}
+                  src={toDirectCdnImageUrl(
+                    currentModalPage.regularUrl || currentModalPage.originalUrl,
+                    settings.imageProxyCdn,
+                  )}
                   alt={translatedTitles[selectedDetail.id] || selectedDetail.title}
                   referrerPolicy="no-referrer"
                   onError={(e) => {
                     const imgEl = e.currentTarget;
-                    const proxiedThumb = currentModalPage.thumbUrl
-                      ? toProxyImageUrl(currentModalPage.thumbUrl)
-                      : '';
-                    if (proxiedThumb && imgEl.src !== proxiedThumb && !imgEl.dataset.retried) {
-                      imgEl.dataset.retried = '1';
-                      imgEl.src = proxiedThumb;
+                    const orig = currentModalPage.regularUrl || currentModalPage.originalUrl;
+                    const phase = imgEl.dataset.fallbackPhase || 'regular';
+                    const target = phase === 'thumb' && currentModalPage.thumbUrl ? currentModalPage.thumbUrl : orig;
+                    const nextSrc = nextFallbackImageUrl(
+                      target,
+                      imgEl.getAttribute('src') || imgEl.src,
+                      settings.imageProxyCdn,
+                    );
+                    if (nextSrc) {
+                      imgEl.src = nextSrc;
+                    } else if (phase === 'regular' && currentModalPage.thumbUrl && currentModalPage.thumbUrl !== orig) {
+                      imgEl.dataset.fallbackPhase = 'thumb';
+                      imgEl.src = toDirectCdnImageUrl(currentModalPage.thumbUrl, settings.imageProxyCdn);
                     } else {
                       setModalImgFailed(true);
                     }
@@ -807,7 +833,7 @@ export function PixivView({
 
                 {currentModalPage && (
                   <a
-                    href={toProxyImageUrl(currentModalPage.originalUrl || currentModalPage.regularUrl)}
+                    href={toProxyImageUrl(currentModalPage.originalUrl || currentModalPage.regularUrl, 2, 'local')}
                     download={`pixiv-${selectedDetail.id}-p${activePageIdx}.jpg`}
                     className="flex h-[42px] items-center gap-1.5 rounded-full bg-[#0f0f0f] dark:bg-white px-4 text-xs font-semibold text-white dark:text-[#0f0f0f] hover:opacity-90 shrink-0"
                   >

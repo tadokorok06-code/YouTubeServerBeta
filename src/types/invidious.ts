@@ -531,6 +531,7 @@ export interface TranslateResponse {
 }
 
 export type TargetTranslationLang = 'ja' | 'en' | 'ko' | 'zh-CN' | 'es' | 'fr';
+export type ImageProxyCdn = 'local' | 'wsrv' | 'wp' | 'weserv' | 'wp2' | 'ddg';
 
 export interface AppSettings {
   autoTranslateEnabled: boolean;
@@ -545,6 +546,7 @@ export interface AppSettings {
   pixivR18Enabled: boolean;
   danmakuEnabled: boolean;
   danmakuOpacity: number;
+  imageProxyCdn: ImageProxyCdn;
 }
 
 // ---------------------------------------------------------------------------
@@ -601,7 +603,7 @@ export interface PixivIllustDetail extends PixivIllustItem {
 }
 
 // ---------------------------------------------------------------------------
-// Niconico Types
+// Niconico Types (5 Servers)
 // ---------------------------------------------------------------------------
 export interface NiconicoVideoItem {
   contentId: string;
@@ -631,8 +633,10 @@ export interface NiconicoCommentItem {
   fork?: string;
 }
 
+export type NiconicoServerNumber = 1 | 2 | 3 | 4 | 5;
+
 export interface NiconicoServerOption {
-  serverNumber: 1 | 2 | 3;
+  serverNumber: NiconicoServerNumber;
   id: string;
   name: string;
   tier: ServerTier;
@@ -704,13 +708,15 @@ export interface MangaListResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Stealth Web Proxy & DuckDuckGo Search Types
+// Stealth Web Proxy (5 Servers) & DuckDuckGo Search Types
 // ---------------------------------------------------------------------------
+export type ProxyServerNumber = 1 | 2 | 3 | 4 | 5;
+
 export interface ProxyServerNode {
-  serverNumber: 1 | 2 | 3;
+  serverNumber: ProxyServerNumber;
   id: string;
   name: string;
-  profile: 'fast' | 'stealth' | 'compat';
+  profile: 'fast' | 'stealth' | 'compat' | 'mobile' | 'media';
   profileLabel: string;
   port: number;
   status: 'online' | 'degraded';
@@ -729,7 +735,9 @@ export interface ProxySearchResult {
 export interface ProxySearchResponse {
   ok: boolean;
   query: string;
-  serverNumber: 1 | 2 | 3;
+  serverNumber: ProxyServerNumber;
+  page?: number;
+  hasMore?: boolean;
   elapsedMs: number;
   results: ProxySearchResult[];
 }
@@ -744,14 +752,20 @@ export interface ProxyInspectResponse {
   url: string;
   finalUrl: string;
   title: string;
-  serverNumber: 1 | 2 | 3;
+  serverNumber: ProxyServerNumber;
   statusCode: number;
   elapsedMs: number;
   adsBlockedCount: number;
   charset: string;
   textExcerpt: string;
   links: { text: string; url: string }[];
+  mediaUrls?: { type: 'video' | 'audio' | 'image'; url: string; label?: string }[];
   renderUrl: string;
+  nextPageUrl?: string;
+  extractedMedia?: {
+    images: string[];
+    videos: string[];
+  };
 }
 
 export interface ProxyBookmarkEntry {
@@ -759,6 +773,30 @@ export interface ProxyBookmarkEntry {
   title: string;
   url: string;
   addedAt: number;
+}
+
+export interface SafeRelayResponse {
+  ok: boolean;
+  videoId: string;
+  title: string;
+  author: string;
+  elapsedMs: number;
+  methodA: {
+    id: 'edu-dual';
+    label: string;
+    classroomUrl: string;
+    nocookieUrl: string;
+    guaranteed: boolean;
+  };
+  methodB: {
+    id: 'proxy-mirror-relay';
+    label: string;
+    streamUrl: string | null;
+    hlsUrl: string | null;
+    qualityLabel: string;
+    sourceLabel: string;
+    available: boolean;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -780,3 +818,171 @@ export interface FavoriteStore {
   mangaItems: MangaItem[];
   proxyBookmarks: ProxyBookmarkEntry[];
 }
+
+// ---------------------------------------------------------------------------
+// User Account Auth Types (Username + Password)
+// ---------------------------------------------------------------------------
+export interface AuthUser {
+  id: string;
+  username: string;
+  createdAt: string;
+  favorites: string[];
+  bookmarks: { id: string; title: string; url: string; createdAt: number }[];
+}
+
+export interface AuthSessionResponse {
+  ok: boolean;
+  user: AuthUser | null;
+  error?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Google Drive Upload Response
+// ---------------------------------------------------------------------------
+export interface DriveUploadResponse {
+  ok: boolean;
+  fileId: string;
+  name: string;
+  webViewLink: string;
+  webContentLink: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+// ---------------------------------------------------------------------------
+// YAJU & AI + External Free AI / Gemini Chat Hub Types
+// ---------------------------------------------------------------------------
+export type AiAccessMode = 'no-api' | 'api';
+
+export interface AiModelOption {
+  id: string;
+  name: string;
+  provider: string;
+  mode: AiAccessMode;
+  badge: string;
+  description: string;
+}
+
+export type AiModelInfo = AiModelOption;
+
+export interface AiChatMessage {
+  id?: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt?: number;
+  modelUsed?: string;
+  citations?: { title: string; url: string }[];
+  elapsedMs?: number;
+}
+
+export interface AiChatRequest {
+  messages?: AiChatMessage[];
+  modelId?: string;
+  mode?: AiAccessMode;
+  enableWebSearch?: boolean;
+}
+
+export interface AiChatThread {
+  id: string;
+  title: string;
+  mode: AiAccessMode;
+  modelId: string;
+  messages: AiChatMessage[];
+  updatedAt: number;
+}
+
+export interface AiChatResponse {
+  ok: boolean;
+  reply: string;
+  modelId: string;
+  mode: AiAccessMode;
+  providerLabel: string;
+  citations?: { title: string; url: string }[];
+  elapsedMs: number;
+  error?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Scratch Explorer & Studio/Profile Viewer Types
+// ---------------------------------------------------------------------------
+export interface ScratchProjectItem {
+  id: number;
+  title: string;
+  description?: string;
+  instructions?: string;
+  author: {
+    id: number;
+    username: string;
+    avatarUrl?: string;
+  };
+  thumbnailUrl: string;
+  stats: {
+    views: number;
+    loves: number;
+    favorites: number;
+    remixes: number;
+  };
+  modifiedDate?: string;
+}
+
+export type ScratchProjectSummary = ScratchProjectItem;
+
+export interface ScratchCommentItem {
+  id: number;
+  author: {
+    username: string;
+    avatarUrl?: string;
+  };
+  content: string;
+  createdDate?: string;
+  replyCount?: number;
+}
+
+export interface ScratchProjectDetail extends ScratchProjectItem {
+  notesAndCredits?: string;
+  embedUrl: string;
+  officialUrl: string;
+  remixParentId?: number | null;
+  sharedDate?: string;
+  createdDate?: string;
+}
+
+export interface ScratchStudioDetail {
+  id: number;
+  title: string;
+  description: string;
+  thumbnailUrl?: string;
+  stats?: {
+    projects: number;
+    followers: number;
+    comments: number;
+  };
+  projects: ScratchProjectItem[];
+  hasMore: boolean;
+}
+
+export interface ScratchUserDetail {
+  id: number;
+  username: string;
+  joined?: string;
+  country?: string;
+  bio: string;
+  status: string;
+  avatarUrl: string;
+  projects: ScratchProjectItem[];
+  studioIds: number[];
+  offset?: number;
+  hasMore?: boolean;
+}
+
+export type ScratchUserProfile = ScratchUserDetail;
+
+export interface ScratchExploreResponse {
+  ok: boolean;
+  mode: string;
+  query?: string;
+  offset: number;
+  hasMore: boolean;
+  items: ScratchProjectItem[];
+}
+

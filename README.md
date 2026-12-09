@@ -1,42 +1,53 @@
-# 寿司tube
+# 寿司tube (Sushi-Tool-App)
 
-自前マルチノード Invidious API クラスタ・リバースプロキシ・自動復旧ストリームエンジン・海外動画自動翻訳・正規 Edu再生（`youtubeeducation.com`）・全サーバー死活監視を搭載した動画配信プラットフォームです。
+- **GitHub リポジトリ**: https://github.com/tadokorok06-code/sushi-tool-app
+- **起動ポート**: `Port 3000` (`http://localhost:3000`)
+- **製作者**: 寿司
+- **概要**: 6ch民
+
+---
 
 ## 主な機能
 
-- **自前 Invidious API サーバー & 7ノード自動フォールバッククラスタ**
-  - ポート `3001` の内部オリジンとポート `3000` のリバースプロキシ・WAF層による2段構成
-  - 安定型・高速型・高画質型など7つの内部クラスタノードによる自動フォールバック
-- **マルチエンジン高画質・超高速再生**
-  - Googlevideo 高速直接プロキシ再生
-  - 結合MP4再生（FFmpeg映像+音声結合 / シーク同期）
-  - HLS アダプティブ再生（`hls.js` + 動的セグメント生成）
-  - 映像+音声デュアルトラック同期再生
-  - 正規 Edu再生（`https://www.youtubeeducation.com/embed/...` による Classroom / Kahoot! 対応埋め込み）
-- **再生エラー自動復旧化（外部 Invidious / Zernio / Piped）**
-  - `api.invidious.io` からの生存インスタンス動的探索および Zernio / Piped ノードの並列レーシング復旧
-- **海外動画の自動翻訳 & WebVTT 字幕翻訳**
-  - 設定モーダルから自動翻訳 ON/OFF、翻訳先言語（日本語・英語・韓国語・中国語・スペイン語・フランス語）、翻訳対象（タイトル・概要欄・コメント・字幕）を変更可能
-- **サーバー死活監視モニター**
-  - 自前7クラスタ・外部 Invidious・Zernio・Piped の生存（ALIVE）/ 遅延・制限（DEGRADED）/ 停止（DEAD）および応答速度（ms）を確認可能
+- **YouTube 統合プレイヤー (15サーバー構成 + 自動復旧)**
+  - 高速プロキシ再生・結合MP4・HLS・正規 Edu再生 (`youtubeeducation.com`)
+  - 外部 Invidious / Zernio / Piped 300+ ノードの生存監視・自動復旧
+  - 全プラットフォーム対応のリアルタイム自動翻訳・Google Drive 経由保存
+- **YAJU & AI (スタジオワークスペース)**
+  - **APIなし**: `YAJU & AI 1.5 Pro` (Web検索 + Wikipedia RAG 統合)・`YAJU Deep Research` ほか無料推論モデル群
+  - **APIあり**: サーバー側プロキシ保護された Gemini API モデル群
+- **Pixiv (R-18対応) & 広告なし漫画リーダー (漫画Raw・モモンガッ・同人スマート・イタドウ)**
+  - **6系統画像プロキシ切替**: 独自プロキシ / `wsrv.nl` / `i0.wp.com` / `images.weserv.nl` / `i2.wp.com` / `DDG画像`（エラー時は6系統を自動フォールバック）
+- **ニコニコ動画 (5専用プロキシサーバー + 弾幕コメント)**
+- **Scratch Explorer (大容量検索・TurboWarp再生)**
+  - 検索・クリエイターページ・スタジオページ・投稿/コメント表示・もっと読み込む対応
+- **全画面ステルス Web ブラウザ (5サーバー・DuckDuckGo 検索)**
+- **全検索欄 リアルタイム予測検索**
+  - YouTube / Pixiv / ニコニコ / 漫画 / Scratch / Web 検索のすべてでキー入力ごとの予測候補に対応
 
-## セットアップ & 起動方法
+## セットアップ & Port 3000 起動方法
 
 ```bash
+git clone https://github.com/tadokorok06-code/sushi-tool-app.git
+cd sushi-tool-app
 npm install
 cp .env.example .env
-# 開発サーバー起動 (ポート 3000)
+
+# Port 3000 で開発サーバーを起動
 npm run dev
 ```
 
-本番ビルドおよび起動：
+本番ビルドおよび **Port 3000** での本番サーバー起動：
 
 ```bash
 npm run build
-npm start
+PORT=3000 npm start
 ```
+
+起動後、ブラウザで **`http://localhost:3000`** にアクセスしてください。
 
 ## 環境変数
 
-- `GEMINI_API_KEY`（任意）: 設定すると自動翻訳で Gemini API を優先使用し、未設定時はフリー翻訳フォールバックを使用します。
-- `APP_URL`（任意）: ホスティング先の公開URL。
+- `PORT` (デフォルト: `3000`): 待ち受けポート番号。
+- `GEMINI_API_KEY`（任意）: サーバー側 Gemini API および翻訳で使用（未設定時は無料エンジンを使用）。
+- `APP_URL`（任意）: 公開 URL。

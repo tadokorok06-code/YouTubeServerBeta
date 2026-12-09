@@ -5,8 +5,11 @@ import {
   Bookmark,
   ExternalLink,
   FileText,
+  Film,
   Globe,
   Home,
+  Image as ImageIcon,
+  Loader2,
   Lock,
   Maximize2,
   Minimize2,
@@ -23,7 +26,7 @@ import type {
   ProxySearchResponse,
   ProxySearchResult,
   ProxyServerNode,
-  ProxySuggestResponse,
+  ProxyServerNumber,
 } from '../types/invidious';
 import { probeApi, toProxyImageUrl } from '../lib/api';
 import { useAppSettings } from '../lib/appSettings';
@@ -33,6 +36,7 @@ import {
   useFavorites,
 } from '../lib/favorites';
 import { translateTexts } from '../lib/translator';
+import { PredictiveSearchInput } from './PredictiveSearchInput';
 
 interface ProxyViewProps {
   externalQuery?: string;
@@ -49,6 +53,9 @@ interface BrowserTab {
   histIdx: number;
   searchQuery: string;
   searchResults: ProxySearchResult[];
+  searchPage: number;
+  searchHasMore: boolean;
+  loadingMoreSearch: boolean;
   searchElapsedMs: number | null;
   searchError: string | null;
   searchLoading: boolean;
@@ -93,7 +100,7 @@ function formatDisplayBreadcrumb(rawUrl: string): string {
   }
 }
 
-function getProxiedFaviconUrl(rawUrl: string, serverNum: 1 | 2 | 3): string {
+function getProxiedFaviconUrl(rawUrl: string, serverNum: ProxyServerNumber): string {
   const host = extractHostname(rawUrl);
   if (!host) return '';
   return toProxyImageUrl(
@@ -113,6 +120,9 @@ function createEmptyTab(id: string): BrowserTab {
     histIdx: -1,
     searchQuery: '',
     searchResults: [],
+    searchPage: 1,
+    searchHasMore: false,
+    loadingMoreSearch: false,
     searchElapsedMs: null,
     searchError: null,
     searchLoading: false,
@@ -128,15 +138,12 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
   const favorites = useFavorites();
 
   const [servers, setServers] = useState<ProxyServerNode[]>([]);
-  const [serverNum, setServerNum] = useState<1 | 2 | 3>(2);
+  const [serverNum, setServerNum] = useState<ProxyServerNumber>(2);
 
   const tabCounterRef = useRef(1);
   const [tabs, setTabs] = useState<BrowserTab[]>(() => [createEmptyTab('tab-1')]);
   const [activeTabId, setActiveTabId] = useState<string>('tab-1');
 
-  const [suggestions, setSuggestions] = useState<string[]>([]);
-  const [showSuggestions, setShowSuggestions] = useState(false);
-  const [activeSugIdx, setActiveSugIdx] = useState(-1);
   const [heroQuery, setHeroQuery] = useState('');
 
   const [translatedResults, setTranslatedResults] = useState<
@@ -146,8 +153,6 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const suggestTimerRef = useRef<number | null>(null);
-  const isComposingRef = useRef(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -199,35 +204,54 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
       .catch(() => {});
   }, []);
 
-  const runDdgSearchInTab = async (tabId: string, query: string, srv = serverNum) => {
+  const runDdgSearchInTab = async (
+    tabId: string,
+    query: string,
+    srv = serverNum,
+    page = 1,
+  ) => {
     const clean = query.trim();
     if (!clean) return;
-    setShowSuggestions(false);
+    const isLoadMore = page > 1;
     updateTabById(tabId, (t) => ({
       ...t,
       mode: 'search',
       title: `検索: ${clean}`,
       omnibox: clean,
       searchQuery: clean,
-      searchLoading: true,
+      searchLoading: !isLoadMore,
+      loadingMoreSearch: isLoadMore,
       searchError: null,
     }));
 
     try {
       const res = await probeApi<ProxySearchResponse>(
-        `/api/proxy/search?q=${encodeURIComponent(clean)}&srv=${srv}`,
+        `/api/proxy/search?q=${encodeURIComponent(clean)}&srv=${srv}&page=${page}`,
       );
-      updateTabById(tabId, (t) => ({
-        ...t,
-        searchResults: res.data.results || [],
-        searchElapsedMs: res.data.elapsedMs,
-        searchLoading: false,
-      }));
+      const incoming = res.data.results || [];
+      updateTabById(tabId, (t) => {
+        const merged = isLoadMore
+          ? [
+              ...t.searchResults,
+              ...incoming.filter((r) => !t.searchResults.some((e) => e.url === r.url)),
+            ]
+          : incoming;
+        return {
+          ...t,
+          searchResults: merged,
+          searchPage: res.data.page ?? page,
+          searchHasMore: res.data.hasMore ?? incoming.length >= 6,
+          searchElapsedMs: res.data.elapsedMs,
+          searchLoading: false,
+          loadingMoreSearch: false,
+        };
+      });
     } catch (err) {
       updateTabById(tabId, (t) => ({
         ...t,
         searchError: err instanceof Error ? err.message : 'DuckDuckGo 検索に失敗しました',
         searchLoading: false,
+        loadingMoreSearch: false,
       }));
     }
   };
@@ -236,7 +260,6 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
     let target = rawUrl.trim();
     if (!target) return;
     if (!/^https?:\/\//i.test(target)) target = `https://${target}`;
-    setShowSuggestions(false);
 
     const hostLabel = extractHostname(target) || target;
     updateTabById(tabId, (t) => {
@@ -359,32 +382,8 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab?.id, activeTab?.mode, activeTab?.viewMode, activeUrl, serverNum, settings.autoTranslateEnabled, settings.targetLang]);
 
-  const fetchSuggestions = (term: string) => {
-    if (suggestTimerRef.current) window.clearTimeout(suggestTimerRef.current);
-    const clean = term.trim();
-    if (!clean || /^https?:\/\//i.test(clean)) {
-      setSuggestions([]);
-      setShowSuggestions(false);
-      return;
-    }
-    suggestTimerRef.current = window.setTimeout(async () => {
-      try {
-        const res = await probeApi<ProxySuggestResponse>(
-          `/api/proxy/suggest?q=${encodeURIComponent(clean)}`,
-        );
-        const list = res.data.suggestions || [];
-        setSuggestions(list);
-        setActiveSugIdx(-1);
-        setShowSuggestions(list.length > 0);
-      } catch {
-        setSuggestions([]);
-      }
-    }, 120);
-  };
-
   const handleSubmitTerm = (override?: string, targetTabId = activeTab.id) => {
     const raw = (override ?? activeTab.omnibox).trim();
-    setShowSuggestions(false);
     if (!raw) return;
     const looksLikeUrl =
       /^https?:\/\//i.test(raw) ||
@@ -486,6 +485,8 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
           { serverNumber: 1 as const, profileLabel: '1号機 · 超高速', latencyMs: null },
           { serverNumber: 2 as const, profileLabel: '2号機 · Bot回避', latencyMs: null },
           { serverNumber: 3 as const, profileLabel: '3号機 · 高互換', latencyMs: null },
+          { serverNumber: 4 as const, profileLabel: '4号機 · モバイル', latencyMs: null },
+          { serverNumber: 5 as const, profileLabel: '5号機 · メディア・動画対応', latencyMs: null },
         ];
 
   return (
@@ -611,72 +612,25 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
           </button>
         </div>
 
-        {/* Browser Omnibox */}
-        <div className="relative flex-1 min-w-[200px]">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleSubmitTerm();
-            }}
-            className="flex h-10 w-full items-center rounded-full border border-zinc-200 dark:border-[#34343c] bg-[#f1f3f4] dark:bg-[#121215] px-3 focus-within:border-blue-500 focus-within:bg-white dark:focus-within:bg-[#0f0f12] transition-colors"
-          >
-            {activeTab.mode === 'browse' ? (
+        {/* Browser Omnibox with Real-Time Predictive Suggest */}
+        <PredictiveSearchInput
+          platform="proxy"
+          value={activeTab.omnibox}
+          onChange={(v) => updateTabById(activeTab.id, (t) => ({ ...t, omnibox: v }))}
+          onSubmit={(term) => handleSubmitTerm(term)}
+          hideSubmitButton={true}
+          wrapperClassName="relative flex-1 min-w-[200px]"
+          formClassName="flex h-10 w-full items-center rounded-full border border-zinc-200 dark:border-[#34343c] bg-[#f1f3f4] dark:bg-[#121215] px-3 focus-within:border-blue-500 focus-within:bg-white dark:focus-within:bg-[#0f0f12] transition-colors"
+          inputClassName="h-full flex-1 min-w-0 bg-transparent text-xs sm:text-[13px] text-[#0f0f0f] dark:text-white focus:outline-none"
+          leadingIcon={
+            activeTab.mode === 'browse' ? (
               <Lock className="mr-2 h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             ) : (
               <Search className="mr-2 h-3.5 w-3.5 text-[#606060] dark:text-[#9ca3af] shrink-0" />
-            )}
-
-            <input
-              type="text"
-              value={activeTab.omnibox}
-              onChange={(e) => {
-                const v = e.target.value;
-                updateTabById(activeTab.id, (t) => ({ ...t, omnibox: v }));
-                if (!isComposingRef.current) fetchSuggestions(v);
-              }}
-              onCompositionStart={() => {
-                isComposingRef.current = true;
-              }}
-              onCompositionEnd={(e) => {
-                isComposingRef.current = false;
-                fetchSuggestions(e.currentTarget.value);
-              }}
-              onKeyDown={(e) => {
-                if (isComposingRef.current || !showSuggestions || suggestions.length === 0) return;
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setActiveSugIdx((p) => (p + 1) % suggestions.length);
-                } else if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setActiveSugIdx((p) => (p <= 0 ? suggestions.length - 1 : p - 1));
-                } else if (e.key === 'Escape') {
-                  setShowSuggestions(false);
-                } else if (e.key === 'Enter' && activeSugIdx >= 0 && suggestions[activeSugIdx]) {
-                  e.preventDefault();
-                  handleSubmitTerm(suggestions[activeSugIdx]);
-                }
-              }}
-              onFocus={() => suggestions.length > 0 && setShowSuggestions(true)}
-              onBlur={() => window.setTimeout(() => setShowSuggestions(false), 160)}
-              placeholder="DuckDuckGo で検索、または URL を入力..."
-              className="h-full flex-1 min-w-0 bg-transparent text-xs sm:text-[13px] text-[#0f0f0f] dark:text-white focus:outline-none"
-            />
-
-            {activeTab.omnibox && (
-              <button
-                type="button"
-                onClick={() => {
-                  updateTabById(activeTab.id, (t) => ({ ...t, omnibox: '' }));
-                  setSuggestions([]);
-                }}
-                aria-label="クリア"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#606060] hover:bg-zinc-200 dark:text-[#aaaaaa] dark:hover:bg-[#2a2a30]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-
-            {activeTab.mode === 'browse' && activeUrl && (
+            )
+          }
+          extraRightSlot={
+            activeTab.mode === 'browse' && activeUrl ? (
               <button
                 type="button"
                 onClick={() =>
@@ -697,32 +651,10 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
                   }`}
                 />
               </button>
-            )}
-          </form>
-
-          {showSuggestions && suggestions.length > 0 && (
-            <div className="absolute left-0 right-0 top-11 z-40 rounded-xl border border-zinc-200 dark:border-[#303030] bg-white dark:bg-[#212125] py-1.5 shadow-xl">
-              {suggestions.map((s, idx) => (
-                <button
-                  key={`${s}-${idx}`}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    handleSubmitTerm(s);
-                  }}
-                  className={`flex min-h-[42px] w-full items-center gap-3 px-4 py-2 text-left text-sm ${
-                    idx === activeSugIdx
-                      ? 'bg-[#f2f2f2] dark:bg-[#32323a]'
-                      : 'hover:bg-[#f2f2f2] dark:hover:bg-[#32323a]'
-                  }`}
-                >
-                  <Search className="h-3.5 w-3.5 text-[#606060] shrink-0" />
-                  <span className="truncate">{s}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+            ) : undefined
+          }
+          placeholder="DuckDuckGo で検索、または URL を入力..."
+        />
 
         {/* Page Render Mode & 3-Server Profile Selector */}
         <div className="flex items-center gap-2 shrink-0">
@@ -753,7 +685,7 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
                 }`}
               >
                 <FileText className="h-3.5 w-3.5" />
-                <span>テキスト</span>
+                <span>テキスト・動画</span>
               </button>
             </div>
           )}
@@ -762,7 +694,7 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
             <Server className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
             <select
               value={serverNum}
-              onChange={(e) => setServerNum(Number(e.target.value) as 1 | 2 | 3)}
+              onChange={(e) => setServerNum(Number(e.target.value) as ProxyServerNumber)}
               aria-label="プロキシサーバー選択"
               className="bg-transparent text-xs font-semibold text-[#0f0f0f] dark:text-white focus:outline-none"
             >
@@ -853,40 +785,23 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
               </p>
             </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (heroQuery.trim()) {
-                  handleSubmitTerm(heroQuery);
-                }
+            <PredictiveSearchInput
+              platform="proxy"
+              value={heroQuery}
+              onChange={setHeroQuery}
+              onSubmit={(term) => {
+                const target = (term ?? heroQuery).trim();
+                if (target) handleSubmitTerm(target);
               }}
-              className="flex h-13 w-full max-w-2xl items-center rounded-full border border-zinc-300 dark:border-[#34343c] bg-[#f8f9fa] dark:bg-[#1a1a1f] shadow-sm focus-within:border-blue-500 focus-within:bg-white dark:focus-within:bg-[#0f0f12] overflow-hidden"
-            >
-              <Search className="ml-4 h-4 w-4 text-[#606060] dark:text-[#9ca3af] shrink-0" />
-              <input
-                type="text"
-                value={heroQuery}
-                onChange={(e) => setHeroQuery(e.target.value)}
-                placeholder="検索ワード または https://example.com を入力..."
-                className="h-full flex-1 min-w-0 bg-transparent px-3 text-sm text-[#0f0f0f] dark:text-white focus:outline-none"
-              />
-              {heroQuery && (
-                <button
-                  type="button"
-                  onClick={() => setHeroQuery('')}
-                  aria-label="クリア"
-                  className="flex h-11 w-10 shrink-0 items-center justify-center text-[#606060] hover:text-[#0f0f0f] dark:text-[#aaaaaa]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              )}
-              <button
-                type="submit"
-                className="flex h-full items-center gap-1.5 bg-blue-600 px-6 text-xs sm:text-sm font-semibold text-white hover:bg-blue-700 transition-colors shrink-0"
-              >
-                <span>検索 / 移動</span>
-              </button>
-            </form>
+              placeholder="検索ワード または https://example.com を入力..."
+              submitLabel="検索 / 移動"
+              showSubmitIcon={false}
+              wrapperClassName="relative w-full max-w-2xl"
+              formClassName="flex h-13 w-full items-center rounded-full border border-zinc-300 dark:border-[#34343c] bg-[#f8f9fa] dark:bg-[#1a1a1f] shadow-sm focus-within:border-blue-500 focus-within:bg-white dark:focus-within:bg-[#0f0f12] overflow-hidden"
+              inputClassName="h-full flex-1 min-w-0 bg-transparent px-3 text-sm text-[#0f0f0f] dark:text-white focus:outline-none"
+              submitClassName="flex h-full items-center gap-1.5 bg-blue-600 px-6 text-xs sm:text-sm font-semibold text-white hover:bg-blue-700 transition-colors shrink-0"
+              leadingIcon={<Search className="ml-4 h-4 w-4 text-[#606060] dark:text-[#9ca3af] shrink-0" />}
+            />
 
             {/* Speed Dial Site Tiles (with Proxied Real Favicons) */}
             <div className="w-full max-w-2xl flex flex-col gap-3">
@@ -962,67 +877,98 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
                 検索結果が見つかりませんでした。別のキーワードをお試しください。
               </div>
             ) : (
-              <div className="flex flex-col divide-y divide-zinc-100 dark:divide-[#222228]">
-                {activeTab.searchResults.map((res) => {
-                  const tr = translatedResults[res.url];
-                  const favBm = favorites.proxyBookmarks.some((b) => b.url === res.url);
-                  const resFavicon = getProxiedFaviconUrl(res.url, serverNum);
-                  return (
-                    <article key={res.url} className="flex flex-col gap-1.5 py-4 first:pt-1">
-                      <div className="flex items-start justify-between gap-3">
-                        <button
-                          type="button"
-                          onClick={() => openProxyUrlInTab(activeTab.id, res.url)}
-                          className="group flex flex-col gap-1 text-left min-w-0 flex-1"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            {resFavicon && (
-                              <img
-                                src={resFavicon}
-                                alt=""
-                                loading="lazy"
-                                className="h-4 w-4 rounded-xs shrink-0 bg-zinc-100 dark:bg-[#232328]"
-                                onError={(e) => {
-                                  e.currentTarget.style.display = 'none';
-                                }}
-                              />
-                            )}
-                            <span className="truncate text-xs text-[#4d5156] dark:text-[#9aa0a6]">
-                              {formatDisplayBreadcrumb(res.url)}
-                            </span>
-                          </div>
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-col divide-y divide-zinc-100 dark:divide-[#222228]">
+                  {activeTab.searchResults.map((res) => {
+                    const tr = translatedResults[res.url];
+                    const favBm = favorites.proxyBookmarks.some((b) => b.url === res.url);
+                    const resFavicon = getProxiedFaviconUrl(res.url, serverNum);
+                    return (
+                      <article key={res.url} className="flex flex-col gap-1.5 py-4 first:pt-1">
+                        <div className="flex items-start justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={() => openProxyUrlInTab(activeTab.id, res.url)}
+                            className="group flex flex-col gap-1 text-left min-w-0 flex-1"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {resFavicon && (
+                                <img
+                                  src={resFavicon}
+                                  alt=""
+                                  loading="lazy"
+                                  className="h-4 w-4 rounded-xs shrink-0 bg-zinc-100 dark:bg-[#232328]"
+                                  onError={(e) => {
+                                    e.currentTarget.style.display = 'none';
+                                  }}
+                                />
+                              )}
+                              <span className="truncate text-xs text-[#4d5156] dark:text-[#9aa0a6]">
+                                {formatDisplayBreadcrumb(res.url)}
+                              </span>
+                            </div>
 
-                          <h3 className="text-base sm:text-[18px] font-medium text-[#1a0dab] dark:text-[#8ab4f8] group-hover:underline leading-snug">
-                            {tr?.title || res.title}
-                          </h3>
-                        </button>
+                            <h3 className="text-base sm:text-[18px] font-medium text-[#1a0dab] dark:text-[#8ab4f8] group-hover:underline leading-snug">
+                              {tr?.title || res.title}
+                            </h3>
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            toggleProxyBookmark({ title: tr?.title || res.title, url: res.url })
-                          }
-                          aria-label="ブックマーク"
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full hover:bg-zinc-100 dark:hover:bg-[#232329]"
-                        >
-                          <Star
-                            className={`h-4 w-4 ${
-                              favBm
-                                ? 'fill-amber-500 text-amber-500'
-                                : 'text-[#606060] dark:text-[#9ca3af]'
-                            }`}
-                          />
-                        </button>
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              toggleProxyBookmark({ title: tr?.title || res.title, url: res.url })
+                            }
+                            aria-label="ブックマーク"
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full hover:bg-zinc-100 dark:hover:bg-[#232329]"
+                          >
+                            <Star
+                              className={`h-4 w-4 ${
+                                favBm
+                                  ? 'fill-amber-500 text-amber-500'
+                                  : 'text-[#606060] dark:text-[#9ca3af]'
+                              }`}
+                            />
+                          </button>
+                        </div>
 
-                      {(tr?.snippet || res.snippet) && (
-                        <p className="text-[13px] leading-relaxed text-[#4d5156] dark:text-[#bdc1c6] max-w-2xl">
-                          {tr?.snippet || res.snippet}
-                        </p>
+                        {(tr?.snippet || res.snippet) && (
+                          <p className="text-[13px] leading-relaxed text-[#4d5156] dark:text-[#bdc1c6] max-w-2xl">
+                            {tr?.snippet || res.snippet}
+                          </p>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+
+                {activeTab.searchHasMore && (
+                  <div className="flex justify-center pt-2">
+                    <button
+                      type="button"
+                      disabled={activeTab.loadingMoreSearch}
+                      onClick={() =>
+                        runDdgSearchInTab(
+                          activeTab.id,
+                          activeTab.searchQuery,
+                          serverNum,
+                          activeTab.searchPage + 1,
+                        )
+                      }
+                      className="flex min-h-[44px] items-center gap-2 rounded-full border border-zinc-200 dark:border-[#34343c] bg-[#f8f9fa] dark:bg-[#1e1e24] px-6 text-xs font-bold text-[#0f0f0f] dark:text-white hover:bg-zinc-200/70 dark:hover:bg-[#2a2a32] disabled:opacity-50"
+                    >
+                      {activeTab.loadingMoreSearch ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Plus className="h-4 w-4" />
                       )}
-                    </article>
-                  );
-                })}
+                      <span>
+                        {activeTab.loadingMoreSearch
+                          ? 'さらに読み込み中...'
+                          : `もっと読み込む (ページ ${activeTab.searchPage + 1})`}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1035,9 +981,9 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
               <span className="font-mono text-[#606060] dark:text-[#9ca3af] truncate max-w-full">
                 プロキシ {serverNum}号機経由: {activeUrl}
               </span>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
                 <div className="flex items-center gap-1">
-                  {([1, 2, 3] as const).map((n) => (
+                  {([1, 2, 3, 4, 5] as const).map((n) => (
                     <button
                       key={n}
                       type="button"
@@ -1056,7 +1002,7 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
                   ))}
                 </div>
                 <span className="font-mono text-emerald-600 dark:text-emerald-400">
-                  画像プロキシ有効 · スクリプト遮断
+                  動画・画像プロキシ有効 · スクリプト遮断
                 </span>
               </div>
             </div>
@@ -1071,10 +1017,10 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
                 className={isFullscreen ? 'flex-1 w-full border-0 bg-white' : 'h-[76vh] w-full border-0 bg-white'}
               />
             ) : (
-              <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-5 sm:p-8">
+              <div className="mx-auto flex w-full max-w-4xl flex-col gap-5 p-5 sm:p-8">
                 {activeTab.inspectLoading ? (
                   <p className="font-mono text-xs text-[#606060] dark:text-[#aaaaaa]">
-                    本文とリンクを高速抽出中...
+                    本文・動画・画像・リンクを高速抽出中...
                   </p>
                 ) : activeTab.inspectData ? (
                   <>
@@ -1087,11 +1033,86 @@ export function ProxyView({ externalQuery = '', initialUrl }: ProxyViewProps) {
                       </span>
                     </div>
 
+                    {activeTab.inspectData.extractedMedia &&
+                      activeTab.inspectData.extractedMedia.videos.length > 0 && (
+                        <div className="flex flex-col gap-3 rounded-2xl border border-zinc-200 dark:border-[#2a2a30] bg-zinc-50 dark:bg-[#18181d] p-4">
+                          <h4 className="flex items-center gap-1.5 text-xs font-bold text-[#0f0f0f] dark:text-white">
+                            <Film className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                            <span>
+                              抽出された動画 ({activeTab.inspectData.extractedMedia.videos.length}件 · プロキシ保護)
+                            </span>
+                          </h4>
+                          <div className="grid grid-cols-1 gap-3">
+                            {activeTab.inspectData.extractedMedia.videos.slice(0, 6).map((vUrl, idx) => (
+                              <video
+                                key={`${vUrl}-${idx}`}
+                                controls
+                                preload="metadata"
+                                playsInline
+                                src={vUrl}
+                                className="w-full max-h-[420px] rounded-xl bg-black"
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                     <p className="whitespace-pre-wrap text-sm sm:text-[15px] leading-relaxed text-[#0f0f0f] dark:text-[#e5e5e5]">
                       {activeTab.translatedInspectText ||
                         activeTab.inspectData.textExcerpt ||
                         'テキスト抽出結果がありません。'}
                     </p>
+
+                    {activeTab.inspectData.extractedMedia &&
+                      activeTab.inspectData.extractedMedia.images.length > 0 && (
+                        <div className="flex flex-col gap-2.5 pt-3 border-t border-zinc-200 dark:border-[#2a2a2a]">
+                          <h4 className="flex items-center gap-1.5 text-xs font-bold text-[#606060] dark:text-[#aaaaaa]">
+                            <ImageIcon className="h-4 w-4 text-emerald-500" />
+                            <span>
+                              ページ内画像 ({activeTab.inspectData.extractedMedia.images.length})
+                            </span>
+                          </h4>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                            {activeTab.inspectData.extractedMedia.images.slice(0, 16).map((imgSrc, idx) => (
+                              <a
+                                key={`${imgSrc}-${idx}`}
+                                href={imgSrc}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="overflow-hidden rounded-xl border border-zinc-200 dark:border-[#2a2a30] bg-zinc-100 dark:bg-[#1b1b20] aspect-video flex items-center justify-center"
+                              >
+                                <img
+                                  src={imgSrc}
+                                  alt=""
+                                  loading="lazy"
+                                  className="h-full w-full object-cover"
+                                  onError={(e) => {
+                                    e.currentTarget.parentElement?.classList.add('hidden');
+                                  }}
+                                />
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                    {activeTab.inspectData.nextPageUrl && (
+                      <div className="flex justify-center pt-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openProxyUrlInTab(
+                              activeTab.id,
+                              activeTab.inspectData!.nextPageUrl!,
+                            )
+                          }
+                          className="flex min-h-[44px] items-center gap-2 rounded-full bg-blue-600 px-6 text-xs font-bold text-white hover:bg-blue-700"
+                        >
+                          <Plus className="h-4 w-4" />
+                          <span>次のページを読み込む</span>
+                        </button>
+                      </div>
+                    )}
 
                     {activeTab.inspectData.links.length > 0 && (
                       <div className="flex flex-col gap-2 pt-4 border-t border-zinc-200 dark:border-[#2a2a2a]">

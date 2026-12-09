@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type {
   NiconicoCommentItem,
+  NiconicoServerNumber,
   NiconicoVideoItem,
   NiconicoWatchResponse,
 } from '../types/invidious';
@@ -24,6 +25,7 @@ import { useAppSettings } from '../lib/appSettings';
 import { formatSafeDate } from '../lib/dateFormat';
 import { toggleFavoriteNiconicoVideo, useFavorites } from '../lib/favorites';
 import { translateTexts } from '../lib/translator';
+import { PredictiveSearchInput } from './PredictiveSearchInput';
 
 interface NiconicoViewProps {
   externalSearchQuery?: string;
@@ -93,7 +95,7 @@ export function NiconicoView({ externalSearchQuery = '', initialContentId }: Nic
     initialContentId ? 'watch' : 'browse',
   );
   const [selectedId, setSelectedId] = useState<string>(initialContentId || 'sm9');
-  const [selectedServerNum, setSelectedServerNum] = useState<1 | 2 | 3>(3);
+  const [selectedServerNum, setSelectedServerNum] = useState<NiconicoServerNumber>(5);
   const [watchData, setWatchData] = useState<NiconicoWatchResponse | null>(null);
   const [watchLoading, setWatchLoading] = useState(false);
   const [watchError, setWatchError] = useState<string | null>(null);
@@ -168,7 +170,7 @@ export function NiconicoView({ externalSearchQuery = '', initialContentId }: Nic
     };
   }, [listItems, settings.autoTranslateEnabled, settings.translateTitles, settings.targetLang]);
 
-  const loadWatchVideo = async (contentId: string, srvNum: 1 | 2 | 3) => {
+  const loadWatchVideo = async (contentId: string, srvNum: NiconicoServerNumber) => {
     if (!contentId) return;
     setWatchLoading(true);
     setWatchError(null);
@@ -259,9 +261,11 @@ export function NiconicoView({ externalSearchQuery = '', initialContentId }: Nic
           hls.recoverMediaError();
           return;
         }
-        if (selectedServerNum === 3) setSelectedServerNum(2);
-        else if (selectedServerNum === 2) setSelectedServerNum(1);
-        else setWatchError('全3台のニコニコサーバーでストリーム再生がブロックされました。');
+        if (selectedServerNum > 1) {
+          setSelectedServerNum((s) => (s > 1 ? ((s - 1) as NiconicoServerNumber) : 1));
+        } else {
+          setWatchError('全5台のニコニコ専用プロキシサーバーで再生に失敗しました。再接続をお試しください。');
+        }
       });
     } else if (vEl.canPlayType('application/vnd.apple.mpegurl')) {
       vEl.src = activeStreamUrl;
@@ -350,7 +354,7 @@ export function NiconicoView({ externalSearchQuery = '', initialContentId }: Nic
             )}
 
             <span className="font-display text-xl font-extrabold tracking-tight text-[#0f0f0f] dark:text-white">
-              niconico <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400">· プロキシ専用3サーバー</span>
+              niconico <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400">· 完全プロキシ保護 5サーバー</span>
             </span>
 
             <div className="flex items-center gap-1 rounded-full bg-[#f2f2f2] dark:bg-[#272727] p-1 text-xs">
@@ -387,40 +391,38 @@ export function NiconicoView({ externalSearchQuery = '', initialContentId }: Nic
             </div>
           </div>
 
-          <form
-            onSubmit={submitSearch}
-            className="flex flex-1 min-w-[220px] max-w-lg items-center rounded-full border border-zinc-300 dark:border-[#303030] bg-[#f8f8f8] dark:bg-[#121212] overflow-hidden"
-          >
-            <input
-              type="text"
-              value={queryInput}
-              onChange={(e) => setQueryInput(e.target.value)}
-              placeholder="キーワード検索 または sm番号 (例: sm9, ボカロ)"
-              className="h-11 flex-1 min-w-0 bg-transparent px-4 text-sm text-[#0f0f0f] dark:text-[#f1f1f1] focus:outline-none"
-            />
-            {queryInput && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQueryInput('');
-                  setActiveQuery('');
-                  setModeTab('ranking');
-                  setViewMode('browse');
-                }}
-                aria-label="クリア"
-                className="flex h-11 w-10 shrink-0 items-center justify-center text-[#606060] hover:text-[#0f0f0f] dark:text-[#aaaaaa] dark:hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-            <button
-              type="submit"
-              className="flex h-11 items-center gap-1.5 bg-[#252525] dark:bg-[#3f3f3f] px-5 text-xs font-semibold text-white hover:opacity-90 shrink-0"
-            >
-              <Search className="h-4 w-4" />
-              <span>検索/読込</span>
-            </button>
-          </form>
+          <PredictiveSearchInput
+            platform="niconico"
+            value={queryInput}
+            onChange={setQueryInput}
+            onSubmit={(term) => {
+              const raw = (term ?? queryInput).trim();
+              if (!raw) {
+                setActiveQuery('');
+                setModeTab('ranking');
+                setViewMode('browse');
+                return;
+              }
+              setQueryInput(raw);
+              if (/^(sm|nm|so)\d+$/i.test(raw)) {
+                openWatchPage(raw.toLowerCase());
+                return;
+              }
+              setActiveQuery(raw);
+              setModeTab('search');
+              setViewMode('browse');
+            }}
+            onClear={() => {
+              setActiveQuery('');
+              setModeTab('ranking');
+              setViewMode('browse');
+            }}
+            placeholder="キーワード検索 または sm番号 (例: sm9, ボカロ)"
+            submitLabel="検索/読込"
+            wrapperClassName="relative flex-1 min-w-[220px] max-w-lg"
+            formClassName="flex h-11 w-full items-center rounded-full border border-zinc-300 dark:border-[#303030] bg-[#f8f8f8] dark:bg-[#121212] overflow-hidden focus-within:border-zinc-500"
+            submitClassName="flex h-11 items-center gap-1.5 bg-[#252525] dark:bg-[#3f3f3f] px-5 text-xs font-semibold text-white hover:opacity-90 shrink-0"
+          />
         </div>
 
         {/* Genre or Sort Strip */}
@@ -558,14 +560,16 @@ export function NiconicoView({ externalSearchQuery = '', initialContentId }: Nic
             )}
           </div>
 
-          {/* 3-Server Switcher (No expiration countdown) */}
+          {/* 5-Server Proxy-Protected Switcher (No expiration countdown) */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-[#2a2a2a] bg-white dark:bg-[#181818] px-4 py-3">
             <div className="flex flex-wrap items-center gap-2">
               {(
                 [
-                  { num: 1 as const, label: '1号機 · 高速', icon: Zap },
+                  { num: 1 as const, label: '1号機 · 超高速', icon: Zap },
                   { num: 2 as const, label: '2号機 · 安定', icon: ShieldCheck },
-                  { num: 3 as const, label: '3号機 · 高画質', icon: Server },
+                  { num: 3 as const, label: '3号機 · 中継', icon: Server },
+                  { num: 4 as const, label: '4号機 · Stealth', icon: ShieldCheck },
+                  { num: 5 as const, label: '5号機 · 高画質', icon: Server },
                 ] as const
               ).map((srv) => {
                 const Icon = srv.icon;

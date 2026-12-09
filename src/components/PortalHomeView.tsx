@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
+  Blocks,
   BookOpen,
   Code2,
   Flame,
@@ -11,6 +12,7 @@ import {
   Play,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Tv,
   Users,
   X,
@@ -24,15 +26,23 @@ export type PortalDestination =
   | 'explorer'
   | 'trending'
   | 'channel'
+  | 'ai'
   | 'pixiv'
   | 'niconico'
   | 'manga'
+  | 'scratch'
   | 'proxy'
   | 'favorites'
   | 'nodes'
   | 'console';
 
-export type PortalSearchTarget = 'youtube' | 'proxy' | 'pixiv' | 'niconico' | 'manga';
+export type PortalSearchTarget =
+  | 'youtube'
+  | 'proxy'
+  | 'pixiv'
+  | 'niconico'
+  | 'manga'
+  | 'scratch';
 
 interface PortalHomeViewProps {
   onNavigate: (dest: PortalDestination) => void;
@@ -71,9 +81,17 @@ const DESTINATION_CARDS: {
     icon: Flame,
   },
   {
+    id: 'ai',
+    title: 'YAJU & AI',
+    subtitle: 'Web検索統合AI・無料推論モデル・Gemini API を1つのワークスペースで切替',
+    accentBg: 'bg-purple-500/10 dark:bg-purple-500/15',
+    accentText: 'text-purple-600 dark:text-purple-400',
+    icon: Sparkles,
+  },
+  {
     id: 'pixiv',
     title: 'Pixiv / R-18',
-    subtitle: 'イラストランキング・タグ検索・マルチページ＆ぼかし切替',
+    subtitle: '6系統CDN画像プロキシ切替・高画質ランキング・リアルタイムタグ検索',
     accentBg: 'bg-[#0096fa]/10 dark:bg-[#0096fa]/15',
     accentText: 'text-[#0096fa]',
     icon: ImageIcon,
@@ -81,7 +99,7 @@ const DESTINATION_CARDS: {
   {
     id: 'niconico',
     title: 'ニコニコ動画',
-    subtitle: '弾幕コメント・ジャンル別ランキング・3専用サーバー切替',
+    subtitle: '弾幕コメント・ジャンル別ランキング・完全プロキシ保護 5専用サーバー',
     accentBg: 'bg-zinc-900/10 dark:bg-white/10',
     accentText: 'text-[#0f0f0f] dark:text-white',
     icon: Tv,
@@ -89,15 +107,23 @@ const DESTINATION_CARDS: {
   {
     id: 'manga',
     title: '漫画リーダー / 漫画Raw',
-    subtitle: '漫画Raw・モモンガッ・同人スマート・イタドウ統合（全画像プロキシ・広告除去）',
+    subtitle: '漫画Raw・モモンガッ・同人スマート・イタドウ（CDN画像プロキシ切替付）',
     accentBg: 'bg-rose-500/10 dark:bg-rose-500/15',
     accentText: 'text-rose-600 dark:text-rose-400',
     icon: BookOpen,
   },
   {
+    id: 'scratch',
+    title: 'Scratch Explorer',
+    subtitle: 'TurboWarp高速再生・スタジオ＆製作者ページ閲覧・ユーザー名空き確認',
+    accentBg: 'bg-amber-500/10 dark:bg-amber-500/15',
+    accentText: 'text-amber-600 dark:text-amber-400',
+    icon: Blocks,
+  },
+  {
     id: 'proxy',
     title: '全画面ステルス Web ブラウザ',
-    subtitle: '全画面対応・DuckDuckGo検索・フォーム/Bot回避・全画像プロキシ経由表示',
+    subtitle: '5専用サーバー・動画/画像抽出・DuckDuckGoもっと読み込む・全画面表示',
     accentBg: 'bg-blue-600/10 dark:bg-blue-500/15',
     accentText: 'text-blue-600 dark:text-blue-400',
     icon: Globe,
@@ -141,7 +167,8 @@ const QUICK_PLATFORMS: { id: PortalSearchTarget; label: string; placeholder: str
   { id: 'proxy', label: 'Web検索', placeholder: 'DuckDuckGo で検索、または https://... URL を開く' },
   { id: 'pixiv', label: 'Pixiv', placeholder: 'Pixiv のタグ・作品名で検索 (例: 初音ミク)' },
   { id: 'niconico', label: 'ニコニコ', placeholder: 'ニコニコ動画を検索、または sm番号 を入力' },
-  { id: 'manga', label: '漫画', placeholder: '作品名・サークル名・タグを検索...' },
+  { id: 'manga', label: '漫画', placeholder: '作品名・漫画Raw・サークル名・タグを検索...' },
+  { id: 'scratch', label: 'Scratch', placeholder: 'Scratch の作品名・@ユーザー・studio:ID を検索...' },
 ];
 
 export function PortalHomeView({
@@ -187,21 +214,18 @@ export function PortalHomeView({
     }
     suggestTimerRef.current = window.setTimeout(async () => {
       try {
-        const endpoint =
-          platform === 'youtube'
-            ? `/api/v1/search/suggestions?q=${encodeURIComponent(clean)}`
-            : `/api/proxy/suggest?q=${encodeURIComponent(clean)}`;
+        const endpoint = `/api/suggest?platform=${encodeURIComponent(platform)}&q=${encodeURIComponent(clean)}`;
         const res = await probeApi<{ suggestions?: string[] } & Partial<ProxySuggestResponse>>(
           endpoint,
         );
-        const list = (res.data.suggestions || []).filter(Boolean).slice(0, 6);
+        const list = (res.data.suggestions || []).filter(Boolean).slice(0, 8);
         setSuggestions(list);
         setActiveSugIdx(-1);
         setShowSug(list.length > 0);
       } catch {
         setSuggestions([]);
       }
-    }, 130);
+    }, 110);
   };
 
   const submitSearch = (override?: string) => {
@@ -380,7 +404,7 @@ export function PortalHomeView({
                 key={card.id}
                 type="button"
                 onClick={() => onNavigate(card.id)}
-                className="group flex min-h-[116px] items-start justify-between gap-4 rounded-2xl border border-zinc-200 dark:border-[#2a2a2a] bg-white dark:bg-[#171717] p-5 text-left transition-all hover:border-zinc-400 dark:hover:border-[#444444] hover:-translate-y-0.5 hover:shadow-md"
+                className="group flex min-h-[112px] items-start justify-between gap-4 rounded-2xl border border-zinc-200 dark:border-[#262629] bg-white dark:bg-[#151517] p-5 text-left transition-colors hover:border-zinc-400 dark:hover:border-[#3e3e44]"
               >
                 <div className="flex items-start gap-4 min-w-0">
                   <div
