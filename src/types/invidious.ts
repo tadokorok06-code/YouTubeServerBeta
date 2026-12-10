@@ -366,7 +366,19 @@ export interface KuroEdgeShieldResponse {
 }
 
 export type ServerTier = 'stable' | 'fast' | 'hq';
-export type OptimizationMode = 'auto' | 'stable' | 'fast' | 'hq' | 'edu';
+export type OptimizationMode = 'instant' | 'auto' | 'stable' | 'fast' | 'hq' | 'edu';
+
+export interface FastResolveStreamResponse {
+  ok: boolean;
+  videoId: string;
+  directStreamAvailable: boolean;
+  formatStreams: FormatStream[];
+  adaptiveFormats: AdaptiveFormat[];
+  hlsProxyUrl?: string;
+  googlevideoProxyUrl?: string;
+  sourceHost?: string;
+  elapsedMs: number;
+}
 
 export interface EduEmbedConfig {
   videoId: string;
@@ -910,6 +922,8 @@ export interface ScratchProjectItem {
   title: string;
   description?: string;
   instructions?: string;
+  notesAndCredits?: string;
+  matchReason?: string;
   author: {
     id: number;
     username: string;
@@ -986,3 +1000,111 @@ export interface ScratchExploreResponse {
   items: ScratchProjectItem[];
 }
 
+// ---------------------------------------------------------------------------
+// Sushi Hybrid YouTube API (MIN-Tube2 + AceThinker + Freemake + Sennin + Edu)
+// ---------------------------------------------------------------------------
+export interface SushiHybridSourceStatus {
+  engine: string;
+  ok: boolean;
+  elapsedMs: number;
+  detail: string;
+}
+
+export interface SushiHybridResponse {
+  ok: boolean;
+  videoId: string;
+  engine: 'sushi-hybrid-v1';
+  activeSource: string;
+  sourcesTried: SushiHybridSourceStatus[];
+  title?: string;
+  author?: string;
+  lengthSeconds?: number;
+  formatStreams: FormatStream[];
+  adaptiveFormats: AdaptiveFormat[];
+  browserStreamUrls: { label: string; url: string; quality: string; source: string }[];
+  serverProxyUrl: string | null;
+  hlsProxyUrl?: string;
+  eduEmbed: EduEmbedConfig;
+  elapsedMs: number;
+}
+
+// ---------------------------------------------------------------------------
+// AI Multimodal Attachments, AI Studio Site Builder & GitHub Sync
+// ---------------------------------------------------------------------------
+export interface AiAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: 'image' | 'text';
+  dataBase64?: string;
+  textContent?: string;
+}
+
+export interface AiBuilderFile {
+  path: string;
+  language: string;
+  content: string;
+}
+
+export interface AiBuilderResponse {
+  ok: boolean;
+  summary: string;
+  previewHtml: string;
+  files: AiBuilderFile[];
+  modelId: string;
+  providerLabel: string;
+  citations?: { title: string; url: string }[];
+  elapsedMs: number;
+  error?: string;
+}
+
+export interface GitHubTreeEntry {
+  name: string;
+  path: string;
+  type: 'file' | 'dir';
+  size?: number;
+  sha?: string;
+}
+
+export interface GitHubRepoResponse {
+  ok: boolean;
+  repo: string;
+  branch: string;
+  description?: string;
+  stars?: number;
+  entries: GitHubTreeEntry[];
+  fileContent?: {
+    path: string;
+    content: string;
+    sha: string;
+  };
+  error?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Poki & CrazyGames Arcade Hub Types
+// ---------------------------------------------------------------------------
+export type GamePlatform = 'builtin' | 'poki' | 'crazygames';
+
+export interface ArcadeGameItem {
+  id: string;
+  title: string;
+  platform: GamePlatform;
+  category: string;
+  description: string;
+  thumbnailUrl?: string;
+  playUrl: string;
+  proxyPlayUrl: string;
+  embedUrl?: string;
+  builtinId?: '2048' | 'snake' | 'flappy' | 'breaker' | 'minesweeper' | 'othello';
+  tags: string[];
+}
+
+export interface GamesCatalogResponse {
+  ok: boolean;
+  query?: string;
+  platform?: string;
+  items: ArcadeGameItem[];
+  elapsedMs: number;
+}

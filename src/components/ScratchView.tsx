@@ -39,10 +39,12 @@ import { PredictiveSearchInput } from './PredictiveSearchInput';
 
 interface ScratchViewProps {
   externalSearchQuery?: string;
+  onOpenProxyUrl?: (url: string) => void;
 }
 
 type SortMode = 'trending' | 'popular' | 'recent';
 type ActiveSubView = 'feed' | 'project' | 'user' | 'studio';
+type ScratchPlayerMode = 'proxy' | 'turbowarp' | 'forkphorus';
 
 interface ScratchUsernameCheckResponse {
   ok: boolean;
@@ -67,7 +69,10 @@ const FEATURED_SHORTCUTS = [
   { label: 'Paper Minecraft', type: 'project' as const, value: '10128407' },
 ] as const;
 
-export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
+export function ScratchView({
+  externalSearchQuery = '',
+  onOpenProxyUrl,
+}: ScratchViewProps) {
   const [settings] = useAppSettings();
 
   const [subView, setSubView] = useState<ActiveSubView>('feed');
@@ -90,6 +95,7 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
   const [projectLoading, setProjectLoading] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [embedNonce, setEmbedNonce] = useState(0);
+  const [playerMode, setPlayerMode] = useState<ScratchPlayerMode>('proxy');
   const [translatedProjectText, setTranslatedProjectText] = useState<{
     title?: string;
     instructions?: string;
@@ -101,6 +107,11 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentsLoadingMore, setCommentsLoadingMore] = useState(false);
   const [commentsNote, setCommentsNote] = useState<string | null>(null);
+  const [commentsRateLimited, setCommentsRateLimited] = useState(false);
+  const [translatedComments, setTranslatedComments] = useState<Record<number, string>>({});
+  const [commentReplies, setCommentReplies] = useState<Record<number, ScratchCommentItem[]>>({});
+  const [loadingReplyIds, setLoadingReplyIds] = useState<Record<number, boolean>>({});
+  const [expandedReplyIds, setExpandedReplyIds] = useState<Record<number, boolean>>({});
 
   // User Profile View + Load More Projects
   const [userDetail, setUserDetail] = useState<ScratchUserDetail | null>(null);
@@ -138,7 +149,7 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
       const mode = opts.mode ?? sortMode;
       const tag = opts.tag ?? activeTag;
       const q = opts.query ?? submittedSearch;
-      const BATCH_SIZE = 24;
+      const BATCH_SIZE = 36;
       const nextOffset = reset ? 0 : offset + BATCH_SIZE;
 
       if (reset) {
@@ -186,7 +197,7 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
       return;
     }
     let cancelled = false;
-    const sample = items.slice(0, 24);
+    const sample = items.slice(0, 36);
     translateTexts(
       sample.map((p) => p.title),
       settings.targetLang,
@@ -208,7 +219,11 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
     if (reset) {
       setCommentsLoading(true);
       setCommentsNote(null);
+      setCommentsRateLimited(false);
       setProjectComments([]);
+      setTranslatedComments({});
+      setCommentReplies({});
+      setExpandedReplyIds({});
     } else {
       setCommentsLoadingMore(true);
     }
@@ -217,6 +232,7 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
         ok: boolean;
         comments: ScratchCommentItem[];
         hasMore: boolean;
+        rateLimited?: boolean;
         note?: string;
       }>(`/api/scratch/projects/${projectId}/comments?offset=${nextOffset}&limit=20`);
       const incoming = res.data.comments || [];
@@ -227,13 +243,70 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
       );
       setCommentsOffset(nextOffset);
       setCommentsHasMore(Boolean(res.data.hasMore));
+      setCommentsRateLimited(Boolean(res.data.rateLimited));
       if (res.data.note) setCommentsNote(res.data.note);
+
+      if (
+        incoming.length > 0 &&
+        settings.autoTranslateEnabled &&
+        settings.translateComments
+      ) {
+        const texts = incoming.map((c) => (c.content || '').slice(0, 600));
+        translateTexts(texts, settings.targetLang).then((translated) => {
+          setTranslatedComments((prev) => {
+            const next = { ...prev };
+            incoming.forEach((c, idx) => {
+              if (translated[idx] && translated[idx] !== c.content) {
+                next[c.id] = translated[idx];
+              }
+            });
+            return next;
+          });
+        });
+      }
     } catch {
       if (reset) setProjectComments([]);
       setCommentsHasMore(false);
     } finally {
       setCommentsLoading(false);
       setCommentsLoadingMore(false);
+    }
+  };
+
+  const toggleCommentReplies = async (commentId: number) => {
+    if (expandedReplyIds[commentId]) {
+      setExpandedReplyIds((prev) => ({ ...prev, [commentId]: false }));
+      return;
+    }
+    setExpandedReplyIds((prev) => ({ ...prev, [commentId]: true }));
+    if (commentReplies[commentId] || !selectedProjectId) return;
+
+    setLoadingReplyIds((prev) => ({ ...prev, [commentId]: true }));
+    try {
+      const res = await probeApi<{
+        ok: boolean;
+        replies: ScratchCommentItem[];
+      }>(`/api/scratch/projects/${selectedProjectId}/comments/${commentId}/replies`);
+      const list = res.data.replies || [];
+      setCommentReplies((prev) => ({ ...prev, [commentId]: list }));
+      if (list.length > 0 && settings.autoTranslateEnabled && settings.translateComments) {
+        translateTexts(
+          list.map((r) => (r.content || '').slice(0, 500)),
+          settings.targetLang,
+        ).then((tr) => {
+          setTranslatedComments((prev) => {
+            const next = { ...prev };
+            list.forEach((r, idx) => {
+              if (tr[idx] && tr[idx] !== r.content) next[r.id] = tr[idx];
+            });
+            return next;
+          });
+        });
+      }
+    } catch {
+      setCommentReplies((prev) => ({ ...prev, [commentId]: [] }));
+    } finally {
+      setLoadingReplyIds((prev) => ({ ...prev, [commentId]: false }));
     }
   };
 
@@ -432,6 +505,9 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
     const thumb = toProxyImageUrl(proj.thumbnailUrl);
     const avatar = proj.author?.avatarUrl ? toProxyImageUrl(proj.author.avatarUrl) : '';
     const displayTitle = translatedTitles[proj.id] || proj.title;
+    const rawExcerpt = (proj.instructions || proj.notesAndCredits || proj.description || '')
+      .replace(/\s+/g, ' ')
+      .trim();
 
     return (
       <article
@@ -459,6 +535,11 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
               }
             }}
           />
+          {proj.matchReason && (
+            <span className="absolute top-2 left-2 rounded-full bg-amber-500/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+              {proj.matchReason}
+            </span>
+          )}
           <span className="absolute bottom-2 right-2 rounded-full bg-black/75 px-2.5 py-0.5 font-mono text-[10px] font-bold text-white backdrop-blur-xs">
             #{proj.id}
           </span>
@@ -472,6 +553,12 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
           >
             {displayTitle}
           </button>
+
+          {rawExcerpt && (
+            <p className="text-[11px] leading-relaxed text-[#606060] dark:text-[#9ca3af] line-clamp-2">
+              {rawExcerpt}
+            </p>
+          )}
 
           <div className="mt-auto flex items-center justify-between gap-2 pt-1">
             <button
@@ -751,16 +838,72 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              {/* Left: TurboWarp Interactive Player */}
+              {/* Left: School-Safe Proxy / TurboWarp / Forkphorus Player */}
               <div className="lg:col-span-7 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-[#27272e] bg-zinc-50 dark:bg-[#17171c] px-3 py-2 text-xs">
+                  <span className="font-semibold text-[#0f0f0f] dark:text-white whitespace-nowrap">
+                    再生エンジン:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlayerMode('proxy');
+                        setEmbedNonce((n) => n + 1);
+                      }}
+                      className={`min-h-[34px] rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
+                        playerMode === 'proxy'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-white dark:bg-[#24242b] text-[#0f0f0f] dark:text-[#e4e4e7] border border-zinc-200 dark:border-[#32323a]'
+                      }`}
+                    >
+                      🛡️ 学校規制回避プロキシ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlayerMode('turbowarp');
+                        setEmbedNonce((n) => n + 1);
+                      }}
+                      className={`min-h-[34px] rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
+                        playerMode === 'turbowarp'
+                          ? 'bg-amber-500 text-white'
+                          : 'bg-white dark:bg-[#24242b] text-[#0f0f0f] dark:text-[#e4e4e7] border border-zinc-200 dark:border-[#32323a]'
+                      }`}
+                    >
+                      ⚡ TurboWarp 直結
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlayerMode('forkphorus');
+                        setEmbedNonce((n) => n + 1);
+                      }}
+                      className={`min-h-[34px] rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
+                        playerMode === 'forkphorus'
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-white dark:bg-[#24242b] text-[#0f0f0f] dark:text-[#e4e4e7] border border-zinc-200 dark:border-[#32323a]'
+                      }`}
+                    >
+                      🎮 Forkphorus ミラー
+                    </button>
+                  </div>
+                </div>
+
                 <div className="overflow-hidden rounded-2xl border border-zinc-200 dark:border-[#2a2a32] bg-black shadow-md aspect-[485/402]">
                   <iframe
-                    key={`${selectedProjectId}-${embedNonce}`}
-                    src={projectDetail.embedUrl}
+                    key={`${selectedProjectId}-${playerMode}-${embedNonce}`}
+                    src={
+                      playerMode === 'proxy'
+                        ? `/scratch-proxy/${projectDetail.id}/embed#${projectDetail.id}`
+                        : playerMode === 'forkphorus'
+                          ? `https://forkphorus.github.io/embed.html?id=${projectDetail.id}&auto-start=true`
+                          : projectDetail.embedUrl
+                    }
                     title={projectDetail.title}
-                    sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"
+                    allow="autoplay; fullscreen; gamepad; clipboard-read; clipboard-write"
                     allowFullScreen
-                    className="h-full w-full border-0"
+                    className="h-full w-full border-0 bg-black"
                   />
                 </div>
 
@@ -887,45 +1030,116 @@ export function ScratchView({ externalSearchQuery = '' }: ScratchViewProps) {
                       <span>コメントを取得中...</span>
                     </div>
                   ) : projectComments.length === 0 ? (
-                    <p className="text-xs text-[#606060] dark:text-[#9ca3af]">
-                      {commentsNote || '表示できるコメントがありません。'}
-                    </p>
-                  ) : (
-                    <div className="flex flex-col gap-2.5 max-h-[340px] overflow-y-auto kuro-scroll pr-1">
-                      {projectComments.map((c) => (
-                        <div
-                          key={c.id}
-                          className="rounded-xl border border-zinc-100 dark:border-[#26262e] bg-zinc-50/60 dark:bg-[#131317] p-3 flex flex-col gap-1"
+                    <div className="flex flex-col gap-2.5">
+                      <p className="text-xs leading-relaxed text-[#606060] dark:text-[#9ca3af]">
+                        {commentsNote || '表示できるコメントがありません。'}
+                      </p>
+                      {selectedProjectId && (commentsRateLimited || onOpenProxyUrl) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = `https://scratch.mit.edu/projects/${selectedProjectId}/`;
+                            if (onOpenProxyUrl) onOpenProxyUrl(url);
+                          }}
+                          className="flex min-h-[40px] w-fit items-center gap-1.5 rounded-xl bg-blue-600/15 px-3.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-600/25"
                         >
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <button
-                              type="button"
-                              onClick={() => openUserProfile(c.author.username, true)}
-                              className="flex items-center gap-1.5 font-bold text-[#0f0f0f] dark:text-white hover:text-amber-600 dark:hover:text-amber-400"
-                            >
-                              {c.author.avatarUrl && (
-                                <img
-                                  src={toProxyImageUrl(c.author.avatarUrl)}
-                                  alt={c.author.username}
-                                  className="h-4 w-4 rounded-full object-cover"
-                                  onError={(e) => {
-                                    e.currentTarget.style.display = 'none';
-                                  }}
-                                />
+                          <Globe className="h-3.5 w-3.5" />
+                          <span>ステルスブラウザで公式コメントページを開く</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2.5 max-h-[380px] overflow-y-auto kuro-scroll pr-1">
+                      {projectComments.map((c) => {
+                        const replies = commentReplies[c.id] || [];
+                        const isExpanded = Boolean(expandedReplyIds[c.id]);
+                        const isLoadingRep = Boolean(loadingReplyIds[c.id]);
+                        return (
+                          <div
+                            key={c.id}
+                            className="rounded-xl border border-zinc-100 dark:border-[#26262e] bg-zinc-50/60 dark:bg-[#131317] p-3 flex flex-col gap-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => openUserProfile(c.author.username, true)}
+                                className="flex items-center gap-1.5 font-bold text-[#0f0f0f] dark:text-white hover:text-amber-600 dark:hover:text-amber-400"
+                              >
+                                {c.author.avatarUrl && (
+                                  <img
+                                    src={toProxyImageUrl(c.author.avatarUrl)}
+                                    alt={c.author.username}
+                                    className="h-4 w-4 rounded-full object-cover"
+                                    onError={(e) => {
+                                      e.currentTarget.style.display = 'none';
+                                    }}
+                                  />
+                                )}
+                                <span>{c.author.username}</span>
+                              </button>
+                              {c.createdDate && (
+                                <span className="font-mono text-[#606060] dark:text-[#9ca3af] tabular-nums">
+                                  {formatSafeDate(c.createdDate)}
+                                </span>
                               )}
-                              <span>{c.author.username}</span>
-                            </button>
-                            {c.createdDate && (
-                              <span className="font-mono text-[#606060] dark:text-[#9ca3af] tabular-nums">
-                                {formatSafeDate(c.createdDate)}
-                              </span>
+                            </div>
+                            <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-[#333333] dark:text-[#d4d4d8]">
+                              {translatedComments[c.id] || c.content}
+                            </p>
+
+                            {(c.replyCount || 0) > 0 && (
+                              <div className="pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleCommentReplies(c.id)}
+                                  className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+                                >
+                                  {isExpanded
+                                    ? '返信を閉じる'
+                                    : `返信を表示 (${c.replyCount})`}
+                                </button>
+
+                                {isExpanded && (
+                                  <div className="mt-2 flex flex-col gap-2 border-l-2 border-amber-500/30 pl-3">
+                                    {isLoadingRep ? (
+                                      <span className="flex items-center gap-1.5 text-[11px] text-[#606060]">
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                        返信を取得中...
+                                      </span>
+                                    ) : replies.length === 0 ? (
+                                      <span className="text-[11px] text-[#606060] dark:text-[#9ca3af]">
+                                        表示できる返信がありません。
+                                      </span>
+                                    ) : (
+                                      replies.map((rep) => (
+                                        <div key={rep.id} className="flex flex-col gap-0.5">
+                                          <div className="flex items-center justify-between gap-2 text-[10px]">
+                                            <button
+                                              type="button"
+                                              onClick={() => openUserProfile(rep.author.username, true)}
+                                              className="font-bold text-[#0f0f0f] dark:text-white hover:text-amber-600 dark:hover:text-amber-400"
+                                            >
+                                              {rep.author.username}
+                                            </button>
+                                            {rep.createdDate && (
+                                              <span className="font-mono text-[#606060] dark:text-[#9ca3af]">
+                                                {formatSafeDate(rep.createdDate)}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-[#444444] dark:text-[#cccccc]">
+                                            {translatedComments[rep.id] || rep.content}
+                                          </p>
+                                        </div>
+                                      ))
+                                    )}
+                                  </div>
+                                )}
+                              </div>
                             )}
                           </div>
-                          <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-[#333333] dark:text-[#d4d4d8]">
-                            {c.content}
-                          </p>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 

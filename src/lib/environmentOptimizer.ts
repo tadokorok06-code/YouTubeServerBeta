@@ -86,11 +86,13 @@ export function pickOptimalVideoTrack(
       ? manualMaxHeight
       : mode === 'hq'
         ? 4320
-        : mode === 'stable'
-          ? 720
-          : mode === 'fast'
-            ? Math.min(1080, env.recommendedMaxHeight)
-            : env.recommendedMaxHeight;
+        : mode === 'instant'
+          ? Math.min(720, env.recommendedMaxHeight)
+          : mode === 'stable'
+            ? 720
+            : mode === 'fast'
+              ? Math.min(1080, env.recommendedMaxHeight)
+              : env.recommendedMaxHeight;
 
   const isPlayable = (f: AdaptiveFormat): boolean => {
     const enc = f.encoding.toLowerCase();
@@ -99,8 +101,8 @@ export function pickOptimalVideoTrack(
       if (enc.includes('vp9') || enc.includes('vp09')) return env.supportsVp9;
       return true;
     }
-    if (enc.includes('av01') || enc.includes('av1')) return env.supportsAv1 && mode !== 'stable';
-    if (enc.includes('vp9') || enc.includes('vp09')) return env.supportsVp9 && mode !== 'stable';
+    if (enc.includes('av01') || enc.includes('av1')) return env.supportsAv1 && mode !== 'stable' && mode !== 'instant';
+    if (enc.includes('vp9') || enc.includes('vp09')) return env.supportsVp9 && mode !== 'stable' && mode !== 'instant';
     return true;
   };
 
@@ -112,7 +114,7 @@ export function pickOptimalVideoTrack(
     const isH264 = f.encoding.toLowerCase().includes('avc1') || f.container === 'mp4';
     const underCap = h <= capHeight;
     let score = underCap ? h : capHeight - (h - capHeight) * 0.5;
-    if ((mode === 'stable' || mode === 'fast') && (!manualMaxHeight || manualMaxHeight === 'auto') && isH264) {
+    if ((mode === 'stable' || mode === 'fast' || mode === 'instant') && (!manualMaxHeight || manualMaxHeight === 'auto') && isH264) {
       score += 250;
     }
     if ((mode === 'hq' || (typeof manualMaxHeight === 'number' && manualMaxHeight >= 1080)) && (f.fps || 30) >= 50) {
@@ -140,15 +142,19 @@ export function pickOptimalProgressiveTrack(
       ? manualMaxHeight
       : mode === 'hq'
         ? 1080
-        : mode === 'stable'
+        : mode === 'instant'
           ? 720
-          : env.recommendedMaxHeight;
+          : mode === 'stable'
+            ? 720
+            : env.recommendedMaxHeight;
 
   const sorted = [...formatStreams].sort((a, b) => {
-    const hA = parseInt(a.qualityLabel || a.resolution || '0', 10) || 0;
-    const hB = parseInt(b.qualityLabel || b.resolution || '0', 10) || 0;
-    const fitA = hA <= capHeight ? hA : capHeight - (hA - capHeight);
-    const fitB = hB <= capHeight ? hB : capHeight - (hB - capHeight);
+    const hA = parseInt(a.qualityLabel || a.resolution || '0', 10) || 360;
+    const hB = parseInt(b.qualityLabel || b.resolution || '0', 10) || 360;
+    let fitA = hA <= capHeight ? hA : capHeight - (hA - capHeight);
+    let fitB = hB <= capHeight ? hB : capHeight - (hB - capHeight);
+    if (/odycdn\.com/i.test(a.url || '') || a.itag === '-1') fitA += 60;
+    if (/odycdn\.com/i.test(b.url || '') || b.itag === '-1') fitB += 60;
     return fitB - fitA;
   });
   return sorted[0] || formatStreams[0];
@@ -167,6 +173,13 @@ export function chooseBestEngineForProfile(
     data.adaptiveFormats.some((f) => f.type.startsWith('video/')) &&
     data.adaptiveFormats.some((f) => f.type.startsWith('audio/'));
   const hasProg = data.formatStreams.length > 0;
+
+  if (mode === 'instant') {
+    if (hasProg) return 'googlevideo';
+    if (data.hlsProxyUrl) return 'hls';
+    if (hasAdaptive) return ffmpegAvailable ? 'mux' : 'sync';
+    return 'edu-classroom';
+  }
 
   // When user manually picks 1080p+ and adaptive formats exist, prefer adaptive/HLS/mux over 720p progressive
   if (typeof manualMaxHeight === 'number' && manualMaxHeight >= 1080) {

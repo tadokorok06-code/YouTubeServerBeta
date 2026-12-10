@@ -6,6 +6,7 @@ import {
   BookOpen,
   Code2,
   Flame,
+  Gamepad2,
   Globe,
   Heart,
   Home,
@@ -42,6 +43,7 @@ import { FavoritesView } from './components/FavoritesView';
 import { SettingsModal } from './components/SettingsModal';
 import { AiChatView } from './components/AiChatView';
 import { ScratchView } from './components/ScratchView';
+import { GamesView } from './components/GamesView';
 import { AuthModal } from './components/AuthModal';
 import { probeApi } from './lib/api';
 import { useAppSettings } from './lib/appSettings';
@@ -60,6 +62,7 @@ type ActiveTab =
   | 'niconico'
   | 'manga'
   | 'scratch'
+  | 'games'
   | 'proxy'
   | 'favorites'
   | 'nodes'
@@ -287,6 +290,7 @@ export default function App() {
 
   const guidePlatforms = [
     { id: 'ai' as const, label: 'YAJU & AI', icon: Sparkles, accent: '#2563eb' },
+    { id: 'games' as const, label: 'Poki / ゲーム', icon: Gamepad2, accent: '#10b981' },
     { id: 'pixiv' as const, label: 'Pixiv / R-18', icon: ImageIcon, accent: '#0096fa' },
     { id: 'niconico' as const, label: 'ニコニコ動画', icon: Tv, accent: undefined },
     { id: 'manga' as const, label: '漫画 / Raw (広告なし)', icon: BookOpen, accent: '#ff0033' },
@@ -727,7 +731,7 @@ export default function App() {
               { id: 'portal' as const, label: 'ポータル', icon: LayoutGrid },
               { id: 'explorer' as const, label: 'YouTube', icon: Home },
               { id: 'ai' as const, label: 'YAJU AI', icon: Sparkles },
-              { id: 'niconico' as const, label: 'ニコニコ', icon: Tv },
+              { id: 'games' as const, label: 'ゲーム', icon: Gamepad2 },
               { id: 'scratch' as const, label: 'Scratch', icon: Blocks },
               { id: 'proxy' as const, label: 'ブラウザ', icon: Globe },
             ] as const
@@ -825,7 +829,16 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'scratch' && <ScratchView externalSearchQuery={submittedScratchQuery} />}
+          {activeTab === 'scratch' && (
+            <ScratchView
+              externalSearchQuery={submittedScratchQuery}
+              onOpenProxyUrl={handleOpenProxyBookmark}
+            />
+          )}
+
+          {activeTab === 'games' && (
+            <GamesView onOpenProxyUrl={handleOpenProxyBookmark} />
+          )}
 
           {activeTab === 'proxy' && (
             <ProxyView

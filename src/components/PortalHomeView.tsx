@@ -4,8 +4,12 @@ import {
   ArrowUpRight,
   Blocks,
   BookOpen,
+  Check,
   Code2,
+  Copy,
+  ExternalLink,
   Flame,
+  Gamepad2,
   Globe,
   Heart,
   Image as ImageIcon,
@@ -13,6 +17,7 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  Terminal,
   Tv,
   Users,
   X,
@@ -31,6 +36,7 @@ export type PortalDestination =
   | 'niconico'
   | 'manga'
   | 'scratch'
+  | 'games'
   | 'proxy'
   | 'favorites'
   | 'nodes'
@@ -115,10 +121,18 @@ const DESTINATION_CARDS: {
   {
     id: 'scratch',
     title: 'Scratch Explorer',
-    subtitle: 'TurboWarp高速再生・スタジオ＆製作者ページ閲覧・ユーザー名空き確認',
+    subtitle: '学校規制回避プロキシ再生・スタジオ＆製作者ページ・コメント＆リプライ対応',
     accentBg: 'bg-amber-500/10 dark:bg-amber-500/15',
     accentText: 'text-amber-600 dark:text-amber-400',
     icon: Blocks,
+  },
+  {
+    id: 'games',
+    title: 'Poki / CrazyGames ゲーム',
+    subtitle: '学校規制ゼロの内蔵ゲーム6種＋Poki / CrazyGames 検索＆プロキシ起動',
+    accentBg: 'bg-emerald-500/10 dark:bg-emerald-500/15',
+    accentText: 'text-emerald-600 dark:text-emerald-400',
+    icon: Gamepad2,
   },
   {
     id: 'proxy',
@@ -189,6 +203,7 @@ export function PortalHomeView({
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [showSug, setShowSug] = useState(false);
   const [activeSugIdx, setActiveSugIdx] = useState(-1);
+  const [copiedDeploy, setCopiedDeploy] = useState(false);
 
   const suggestTimerRef = useRef<number | null>(null);
   const isComposingRef = useRef(false);
@@ -603,6 +618,138 @@ export function PortalHomeView({
           </div>
         </section>
       )}
+
+      {/* Site Overview · Author (寿司 / 6ch民) · GitHub Deploy Guide */}
+      <section className="rounded-3xl border border-zinc-200 dark:border-[#27272e] bg-white dark:bg-[#151518] p-5 sm:p-7 flex flex-col gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/80 dark:border-[#24242a] pb-4">
+          <div className="flex flex-col gap-1">
+            <h2 className="text-base sm:text-lg font-extrabold text-[#0f0f0f] dark:text-white">
+              このサイトの概要 · 制作者 · GitHub デプロイ方法
+            </h2>
+            <p className="text-xs text-[#606060] dark:text-[#9ca3af]">
+              YouTube爆速再生・Pixiv(R-18)・ニコニコ・漫画・Scratch・YAJU &amp; AI・ステルスWebプロキシを統合したマルチツールです。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="https://github.com/yaju114514810/YouTubeServerBeta"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[40px] items-center gap-1.5 rounded-full bg-purple-600 px-4 text-xs font-bold text-white hover:bg-purple-700 shrink-0"
+            >
+              <span>YouTubeServerBeta</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <a
+              href="https://github.com/tadokorok06-code/sushi-tool-app"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#0f0f0f] dark:bg-white px-4 text-xs font-bold text-white dark:text-[#0f0f0f] hover:opacity-90 shrink-0"
+            >
+              <span>sushi-tool-app</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5">
+            <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">制作者</span>
+            <span className="mt-0.5 block text-sm font-extrabold text-[#0f0f0f] dark:text-white">寿司</span>
+          </div>
+          <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5">
+            <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">概要</span>
+            <span className="mt-0.5 block text-sm font-extrabold text-[#0f0f0f] dark:text-white">6ch民</span>
+          </div>
+          <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5">
+            <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">起動ポート</span>
+            <span className="mt-0.5 block font-mono text-sm font-bold text-[#ff0033]">Port 3000</span>
+          </div>
+          <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5 min-w-0">
+            <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">GitHub リポジトリ</span>
+            <span className="mt-0.5 block truncate font-mono text-xs font-semibold text-blue-600 dark:text-blue-400">
+              yaju114514810/YouTubeServerBeta
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="rounded-2xl border border-zinc-200 dark:border-[#26262e] bg-[#f8f9fa] dark:bg-[#111115] p-4 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#0f0f0f] dark:text-white">
+                <Terminal className="h-4 w-4 text-[#ff0033]" />
+                <span>ローカル / 自前サーバー起動手順 (Port 3000)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const cmd =
+                    'git clone https://github.com/tadokorok06-code/sushi-tool-app.git\ncd sushi-tool-app\nnpm install\nnpm run build\nPORT=3000 npm start';
+                  navigator.clipboard?.writeText(cmd).then(() => {
+                    setCopiedDeploy(true);
+                    window.setTimeout(() => setCopiedDeploy(false), 1800);
+                  });
+                }}
+                className="flex min-h-[32px] items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#303038] bg-white dark:bg-[#1b1b21] px-2.5 text-[11px] font-semibold hover:bg-zinc-100 dark:hover:bg-[#26262e]"
+              >
+                {copiedDeploy ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-500" />
+                    <span>コピー済</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>コマンドコピー</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <pre className="overflow-x-auto rounded-xl bg-[#0f0f13] p-3 font-mono text-[11px] leading-relaxed text-zinc-200">
+{`git clone https://github.com/tadokorok06-code/sushi-tool-app.git
+cd sushi-tool-app
+npm install
+# 開発起動 (Port 3000): npm run dev
+# 本番ビルド＆起動:
+npm run build && PORT=3000 npm start`}
+            </pre>
+          </div>
+
+          <div className="rounded-2xl border border-zinc-200 dark:border-[#26262e] bg-[#f8f9fa] dark:bg-[#111115] p-4 flex flex-col gap-2 text-xs leading-relaxed text-[#333333] dark:text-[#d4d4d8]">
+            <h3 className="font-bold text-[#0f0f0f] dark:text-white">
+              クラウド環境での GitHub デプロイ方法 (Render / Railway / VPS)
+            </h3>
+            <ol className="list-decimal pl-4 space-y-1.5 text-[12px]">
+              <li>
+                <strong>Render / Railway:</strong> 上記 GitHub リポジトリを連携し、Build Command に{' '}
+                <code className="rounded bg-zinc-200/80 dark:bg-[#23232a] px-1.5 py-0.5 font-mono text-[11px]">
+                  npm install &amp;&amp; npm run build
+                </code>
+                、Start Command に{' '}
+                <code className="rounded bg-zinc-200/80 dark:bg-[#23232a] px-1.5 py-0.5 font-mono text-[11px]">
+                  npm start
+                </code>{' '}
+                を指定します。
+              </li>
+              <li>
+                <strong>環境変数:</strong>{' '}
+                <code className="rounded bg-zinc-200/80 dark:bg-[#23232a] px-1.5 py-0.5 font-mono text-[11px]">
+                  PORT=3000
+                </code>
+                （プラットフォーム自動割り当て時は省略可）。Gemini API 利用時は{' '}
+                <code className="rounded bg-zinc-200/80 dark:bg-[#23232a] px-1.5 py-0.5 font-mono text-[11px]">
+                  GEMINI_API_KEY
+                </code>{' '}
+                を追加してください。
+              </li>
+              <li>
+                <strong>アクセス:</strong> デプロイ完了後、発行された URL または{' '}
+                <code className="font-mono text-[11px]">http://localhost:3000</code> からすぐ利用できます。
+              </li>
+            </ol>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

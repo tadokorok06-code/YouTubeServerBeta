@@ -35,12 +35,14 @@ import type {
   CommentReplyItem,
   CommentsResponse,
   EduEmbedConfig,
+  FastResolveStreamResponse,
   LiveServersResponse,
   OptimizationMode,
   RecommendedVideo,
   SafeRelayResponse,
   SearchVideoItem,
   StreamConfigStatus,
+  SushiHybridResponse,
   VideoResponse,
   YouTubeAuthStatus,
 } from '../types/invidious';
@@ -71,6 +73,8 @@ import {
 import { uploadVideoToGoogleDrive, type DriveUploadResult } from '../lib/googleDrive';
 import {
   recoverPlaybackFromExternalNodes,
+  resolveStreamsFromBrowserIp,
+  syncResolvedStreamsToServer,
   triggerDirectDownload,
 } from '../lib/streamResolver';
 import { translateTexts } from '../lib/translator';
@@ -86,6 +90,7 @@ interface PlayerViewProps {
 
 type StreamEngineMode =
   | 'googlevideo'
+  | 'sushi-hybrid'
   | 'mux'
   | 'hls'
   | 'progressive'
@@ -97,6 +102,7 @@ type StreamEngineMode =
   | 'edu-workspace';
 
 const OPTIMIZATION_PROFILES: { id: OptimizationMode; label: string }[] = [
+  { id: 'instant', label: '⚡ ドパガキ爆速 (即再生)' },
   { id: 'auto', label: '自動最適化' },
   { id: 'fast', label: '高速型 (1-5号機)' },
   { id: 'hq', label: '高画質型 (11-15号機)' },
@@ -137,7 +143,7 @@ export function PlayerView({
   const favorites = useFavorites();
   const [settings, updateSettings] = useAppSettings();
   const envProfile = useMemo(() => detectDeviceEnvironment(), []);
-  const [optMode, setOptMode] = useState<OptimizationMode>('auto');
+  const [optMode, setOptMode] = useState<OptimizationMode>('instant');
   const [manualQuality, setManualQuality] = useState<'auto' | number>('auto');
   const [selectedServerNum, setSelectedServerNum] = useState<'auto' | number>('auto');
   const [engineMode, setEngineMode] = useState<StreamEngineMode>('googlevideo');
@@ -155,6 +161,8 @@ export function PlayerView({
   const [driveError, setDriveError] = useState<string | null>(null);
   const [safeRelayData, setSafeRelayData] = useState<SafeRelayResponse | null>(null);
   const [loadingSafeRelay, setLoadingSafeRelay] = useState(false);
+  const [sushiData, setSushiData] = useState<SushiHybridResponse | null>(null);
+  const [loadingSushi, setLoadingSushi] = useState(false);
   const [copiedEduUrl, setCopiedEduUrl] = useState(false);
   const [copiedShareUrl, setCopiedShareUrl] = useState(false);
   const [skipFeedback, setSkipFeedback] = useState<string | null>(null);
@@ -320,6 +328,7 @@ export function PlayerView({
     setDriveResult(null);
     setDriveError(null);
     setSafeRelayData(null);
+    setSushiData(null);
     setBrowserResolvedMode(false);
     setMuxSeekOffsetSec(0);
     setHlsFallbackToGen(false);
@@ -339,48 +348,138 @@ export function PlayerView({
       externalRecoveryTriedRef.current = false;
     }
 
+    // Immediate zero-wait Edu config so instant fallback has zero blocking delay
+    const baseEduUrl = `https://www.youtubeeducation.com/embed/${encodeURIComponent(id)}`;
+    const immediateEdu: EduEmbedConfig = {
+      videoId: id,
+      title: `Video ${id}`,
+      author: 'YouTube',
+      classroomUrl: `${baseEduUrl}?autoplay=1&rel=0&playsinline=1&iv_load_policy=3&modestbranding=1&hl=${encodeURIComponent(settings.targetLang)}`,
+      kahootUrl: `${baseEduUrl}?autoplay=1&controls=1&rel=0&playsinline=1&iv_load_policy=3&fs=1&hl=${encodeURIComponent(settings.targetLang)}`,
+      nocookieUrl: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&controls=1&rel=0&playsinline=1&iv_load_policy=3&fs=1&hl=${encodeURIComponent(settings.targetLang)}`,
+      educationUrl: `${baseEduUrl}?autoplay=1&rel=0&playsinline=1&iv_load_policy=3&hl=${encodeURIComponent(settings.targetLang)}`,
+      embeddable: true,
+      providerNote: '正規 YouTube Education (youtubeeducation.com) 即時再生',
+    };
+    setEduConfig(immediateEdu);
+
+    // Parallel non-blocking fetches: Sushi Hybrid (5 engines) + Fast stream resolver + browser IP direct race + full metadata + comments
+    const sushiPromise = probeApi<SushiHybridResponse>(
+      `/api/sushi/v1/video/${encodeURIComponent(id)}`,
+    )
+      .then((r) => {
+        setSushiData(r.data);
+        return r.data;
+      })
+      .catch(() => null);
+
+    const fastResolvePromise = probeApi<FastResolveStreamResponse>(
+      `/api/v1/stream/fast-resolve/${encodeURIComponent(id)}`,
+    )
+      .then((r) => r.data)
+      .catch(() => null);
+
+    const browserIpPromise =
+      optMode !== 'edu' ? resolveStreamsFromBrowserIp(id).catch(() => null) : Promise.resolve(null);
+
+    const commentsPromise = probeApi<CommentsResponse>(`/api/v1/comments/${encodeURIComponent(id)}`)
+      .then((r) => {
+        setComments(r.data);
+        return r.data;
+      })
+      .catch(() => {
+        setComments(null);
+        return null;
+      });
+
+    const configPromise = streamCfg ? Promise.resolve(streamCfg) : loadConfig();
+
     try {
-      const [vidRes, commRes, eduRes, latestCfg] = await Promise.allSettled([
-        fetchVideoCached(id, refresh),
-        probeApi<CommentsResponse>(`/api/v1/comments/${encodeURIComponent(id)}`),
-        probeApi<EduEmbedConfig>(`/api/kuro/edu-embed/${encodeURIComponent(id)}`),
-        streamCfg ? Promise.resolve(streamCfg) : loadConfig(),
+      const vidPromise = fetchVideoCached(id, refresh);
+
+      const [sushiRes, fastRes, browserRes, vidResSettled, resolvedCfg] = await Promise.all([
+        sushiPromise,
+        fastResolvePromise,
+        browserIpPromise,
+        vidPromise.then(
+          (v) => ({ status: 'fulfilled' as const, value: v }),
+          (reason) => ({ status: 'rejected' as const, reason }),
+        ),
+        configPromise,
       ]);
 
-      if (vidRes.status === 'rejected') {
-        throw vidRes.reason;
+      void commentsPromise;
+
+      if (vidResSettled.status === 'rejected') {
+        throw vidResSettled.reason;
       }
 
-      const resolvedCfg = latestCfg.status === 'fulfilled' ? latestCfg.value : streamCfg;
-      let data = vidRes.value.data;
+      let data = vidResSettled.value.data;
 
-      if (eduRes.status === 'fulfilled') {
-        setEduConfig(eduRes.value.data);
+      if (sushiRes?.eduEmbed?.classroomUrl?.includes('embed_config=')) {
+        setEduConfig(sushiRes.eduEmbed);
       } else if (data.eduEmbed) {
         setEduConfig(data.eduEmbed);
-      } else {
-        const baseEdu = `https://www.youtubeeducation.com/embed/${encodeURIComponent(id)}`;
-        setEduConfig({
-          videoId: id,
-          title: data.title,
-          author: data.author,
-          classroomUrl: `${baseEdu}?rel=0&playsinline=1&iv_load_policy=3&modestbranding=1&hl=${encodeURIComponent(settings.targetLang)}`,
-          kahootUrl: `${baseEdu}?autoplay=1&controls=1&rel=0&playsinline=1&iv_load_policy=3&fs=1&hl=${encodeURIComponent(settings.targetLang)}`,
-          nocookieUrl: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&controls=1&rel=0&playsinline=1&iv_load_policy=3&fs=1&hl=${encodeURIComponent(settings.targetLang)}`,
-          educationUrl: `${baseEdu}?rel=0&playsinline=1&iv_load_policy=3&hl=${encodeURIComponent(settings.targetLang)}`,
-          embeddable: true,
-          providerNote: '正規 YouTube Education (youtubeeducation.com) 埋め込み再生',
-        });
+      } else if (sushiRes?.eduEmbed) {
+        setEduConfig(sushiRes.eduEmbed);
+      }
+
+      // Merge Sushi Hybrid streams (MIN-Tube2 / AceThinker / Freemake / Sennin ?local=true) if primary lacked direct stream
+      if (
+        !data.directStreamAvailable &&
+        sushiRes &&
+        (sushiRes.formatStreams.length > 0 || sushiRes.adaptiveFormats.length > 0 || sushiRes.hlsProxyUrl)
+      ) {
+        data = {
+          ...data,
+          formatStreams: sushiRes.formatStreams.length ? sushiRes.formatStreams : data.formatStreams,
+          adaptiveFormats: sushiRes.adaptiveFormats.length ? sushiRes.adaptiveFormats : data.adaptiveFormats,
+          hlsProxyUrl: sushiRes.hlsProxyUrl || data.hlsProxyUrl,
+          googlevideoProxyUrl: sushiRes.serverProxyUrl || data.googlevideoProxyUrl,
+          directStreamAvailable: true,
+          streamErrorReason: undefined,
+          upstreamSource: `Sushi Hybrid (${sushiRes.activeSource})`,
+        };
+        setAutoFallbackNote(`🍣 Sushi Hybrid API (${sushiRes.activeSource}) により高速ストリームを確保しました`);
+      }
+
+      // Merge fastest direct stream found from fast-resolve or browser IP if primary video payload didn't carry it
+      if (!data.directStreamAvailable && fastRes?.directStreamAvailable) {
+        data = {
+          ...data,
+          formatStreams: fastRes.formatStreams,
+          adaptiveFormats: fastRes.adaptiveFormats,
+          hlsProxyUrl: fastRes.hlsProxyUrl || data.hlsProxyUrl,
+          googlevideoProxyUrl: fastRes.googlevideoProxyUrl || data.googlevideoProxyUrl,
+          directStreamAvailable: true,
+          streamErrorReason: undefined,
+          upstreamSource: fastRes.sourceHost || data.upstreamSource,
+        };
+      }
+
+      if (!data.directStreamAvailable && browserRes && (browserRes.formatStreams.length > 0 || browserRes.adaptiveFormats.length > 0 || browserRes.hlsManifestUrl)) {
+        void syncResolvedStreamsToServer(id, browserRes);
+        data = {
+          ...data,
+          formatStreams: browserRes.formatStreams,
+          adaptiveFormats: browserRes.adaptiveFormats,
+          hlsManifestUrl: browserRes.hlsManifestUrl || data.hlsManifestUrl,
+          hlsProxyUrl: browserRes.hlsProxyUrl || data.hlsProxyUrl,
+          directStreamAvailable: true,
+          streamErrorReason: undefined,
+          upstreamSource: browserRes.sourceHost,
+        };
+        setAutoFallbackNote(`ブラウザ回線から高速直結 (${browserRes.sourceHost}) に成功しました`);
       }
 
       setVideo(data);
-      applyResolvedTracks(data, false, resolvedCfg, optMode, manualQuality);
-
-      if (commRes.status === 'fulfilled') {
-        setComments(commRes.value.data);
-      } else {
-        setComments(null);
-      }
+      applyResolvedTracks(
+        data,
+        Boolean(browserRes && !vidResSettled.value.data.directStreamAvailable),
+        resolvedCfg,
+        optMode,
+        manualQuality,
+      );
 
       if (!data.recommendedVideos || data.recommendedVideos.length === 0) {
         probeApi<SearchVideoItem[]>('/api/v1/trending?type=4K&region=JP')
@@ -413,41 +512,49 @@ export function PlayerView({
       });
 
       if (!data.directStreamAvailable && optMode !== 'edu') {
-        setResolvingBrowser(true);
-        const { resolved: recovered } = await recoverPlaybackFromExternalNodes(
-          id,
-          settings.customInvidiousUrl || resolvedCfg?.customUpstreamUrl || undefined,
-          settings.customZernioUrl || undefined,
-        );
-        setResolvingBrowser(false);
-        if (
-          recovered &&
-          (recovered.adaptiveFormats.length > 0 ||
-            recovered.formatStreams.length > 0 ||
-            recovered.hlsManifestUrl)
-        ) {
-          externalRecoveryTriedRef.current = true;
-          data = {
-            ...data,
-            adaptiveFormats: recovered.adaptiveFormats,
-            formatStreams: recovered.formatStreams,
-            hlsManifestUrl: recovered.hlsManifestUrl || data.hlsManifestUrl,
-            hlsProxyUrl: recovered.hlsProxyUrl || data.hlsProxyUrl,
-            directStreamAvailable: true,
-            streamErrorReason: undefined,
-            upstreamSource: recovered.sourceHost,
-          };
-          setVideo(data);
-          updateClientVideoCache(id, data, recovered.sourceHost);
+        if (optMode === 'instant') {
           setAutoFallbackNote(
-            `外部サーバー自動復旧 (${recovered.category?.toUpperCase() || 'EXTERNAL'}): 生存中の ${recovered.sourceHost} へ自動切替`,
-          );
-          applyResolvedTracks(data, true, resolvedCfg, optMode, manualQuality);
-        } else {
-          setAutoFallbackNote(
-            '生ストリームが制限されている環境のため、正規 Edu再生 (youtubeeducation.com) へ自動フォールバックしました',
+            '⚡ ドパガキ爆速モード: MP4制限動画のため待ち時間ゼロで Edu 即再生へ切り替えました（下のボタンで他サーバーへ変更可）',
           );
           setEngineMode('edu-classroom');
+          externalRecoveryTriedRef.current = true;
+        } else {
+          setResolvingBrowser(true);
+          const { resolved: recovered } = await recoverPlaybackFromExternalNodes(
+            id,
+            settings.customInvidiousUrl || resolvedCfg?.customUpstreamUrl || undefined,
+            settings.customZernioUrl || undefined,
+          );
+          setResolvingBrowser(false);
+          if (
+            recovered &&
+            (recovered.adaptiveFormats.length > 0 ||
+              recovered.formatStreams.length > 0 ||
+              recovered.hlsManifestUrl)
+          ) {
+            externalRecoveryTriedRef.current = true;
+            data = {
+              ...data,
+              adaptiveFormats: recovered.adaptiveFormats,
+              formatStreams: recovered.formatStreams,
+              hlsManifestUrl: recovered.hlsManifestUrl || data.hlsManifestUrl,
+              hlsProxyUrl: recovered.hlsProxyUrl || data.hlsProxyUrl,
+              directStreamAvailable: true,
+              streamErrorReason: undefined,
+              upstreamSource: recovered.sourceHost,
+            };
+            setVideo(data);
+            updateClientVideoCache(id, data, recovered.sourceHost);
+            setAutoFallbackNote(
+              `外部サーバー自動復旧 (${recovered.category?.toUpperCase() || 'EXTERNAL'}): 生存中の ${recovered.sourceHost} へ自動切替`,
+            );
+            applyResolvedTracks(data, true, resolvedCfg, optMode, manualQuality);
+          } else {
+            setAutoFallbackNote(
+              '生ストリームが制限されている環境のため、正規 Edu再生 (youtubeeducation.com) へ自動フォールバックしました',
+            );
+            setEngineMode('edu-classroom');
+          }
         }
       }
     } catch (err) {
@@ -771,6 +878,16 @@ export function PlayerView({
     if (engineMode === 'safe-relay') {
       return safeRelayData?.methodB.streamUrl || safeRelayData?.methodB.hlsUrl || '';
     }
+    if (engineMode === 'sushi-hybrid') {
+      if (sushiData?.serverProxyUrl) return sushiData.serverProxyUrl;
+      const firstStream = sushiData?.formatStreams?.[0] || video.formatStreams[0];
+      if (firstStream?.url) {
+        return firstStream.url.startsWith('/')
+          ? firstStream.url
+          : `/api/v1/stream/googlevideo/${encodeURIComponent(video.videoId)}?itag=${encodeURIComponent(firstStream.itag || '18')}&profile=fast&src=${encodeURIComponent(firstStream.url)}`;
+      }
+      return `/api/v1/stream/googlevideo/${encodeURIComponent(video.videoId)}?itag=18&profile=fast`;
+    }
     return '';
   }, [
     video,
@@ -780,6 +897,7 @@ export function PlayerView({
     selectedAudioItag,
     selectedRelayUrl,
     safeRelayData,
+    sushiData,
     optMode,
     muxSeekOffsetSec,
     hlsFallbackToGen,
@@ -856,6 +974,9 @@ export function PlayerView({
     }
 
     const candidates: { mode: StreamEngineMode; label: string }[] = [];
+    if (sushiData && (sushiData.serverProxyUrl || sushiData.formatStreams.length > 0)) {
+      candidates.push({ mode: 'sushi-hybrid', label: `Sushi Hybrid (${sushiData.activeSource})` });
+    }
     if (video.formatStreams.length > 0 || video.adaptiveFormats.length > 0) {
       candidates.push({ mode: 'googlevideo', label: 'Googlevideo MP4 (IP偽装)' });
     }
@@ -1307,6 +1428,46 @@ export function PlayerView({
       setEngineMode('edu-classroom');
     } finally {
       setLoadingSafeRelay(false);
+    }
+  };
+
+  const handleActivateSushiHybrid = async () => {
+    const targetId = video?.videoId || videoId;
+    setLoadingSushi(true);
+    setStreamError(null);
+    setSelectedServerNum('auto');
+    try {
+      const res = await probeApi<SushiHybridResponse>(
+        `/api/sushi/v1/video/${encodeURIComponent(targetId)}?refresh=true`,
+      );
+      setSushiData(res.data);
+      if (res.data.eduEmbed) {
+        setEduConfig(res.data.eduEmbed);
+      }
+      if (res.data.serverProxyUrl || res.data.formatStreams.length > 0) {
+        if (video) {
+          setVideo({
+            ...video,
+            formatStreams: res.data.formatStreams.length ? res.data.formatStreams : video.formatStreams,
+            adaptiveFormats: res.data.adaptiveFormats.length ? res.data.adaptiveFormats : video.adaptiveFormats,
+            directStreamAvailable: true,
+            upstreamSource: `Sushi Hybrid (${res.data.activeSource})`,
+          });
+        }
+        setAutoFallbackNote(
+          `🍣 Sushi Hybrid 統合API (${res.data.activeSource} · ${res.data.elapsedMs}ms) で再生中`,
+        );
+        setEngineMode('sushi-hybrid');
+      } else {
+        setAutoFallbackNote(
+          `🍣 Sushi Hybrid: 署名付き Edu (${res.data.eduEmbed.providerNote}) で即再生へ切替しました`,
+        );
+        setEngineMode('edu-classroom');
+      }
+    } catch {
+      setEngineMode('edu-classroom');
+    } finally {
+      setLoadingSushi(false);
     }
   };
 
@@ -1798,6 +1959,118 @@ export function PlayerView({
         {/* Left Main Column */}
         <div className="lg:col-span-8 flex flex-col gap-3">
           {!theaterMode && videoStageElement}
+
+          {/* Instant Zero-Wait Quick Switcher Bar + Sushi Hybrid API */}
+          <div className="flex flex-col gap-2 rounded-xl border border-zinc-200 dark:border-[#2a2a2a] bg-zinc-50 dark:bg-[#161618] px-3 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-[#0f0f0f] dark:text-[#f1f1f1]">
+                即再生セレクター (Sushi Hybrid 5API + 360p〜HD):
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleActivateSushiHybrid}
+                  disabled={loadingSushi}
+                  className={`min-h-[34px] rounded-lg px-3 font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                    engineMode === 'sushi-hybrid'
+                      ? 'bg-[#ff0033] text-white'
+                      : 'bg-white dark:bg-[#252528] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#343438]'
+                  }`}
+                >
+                  {loadingSushi ? '解析中...' : '🍣 Sushi Hybrid (5API統合)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedServerNum('auto');
+                    setOptMode('instant');
+                    if (video && (video.formatStreams.length > 0 || video.adaptiveFormats.length > 0)) {
+                      applyResolvedTracks(video, browserResolvedMode, streamCfg, 'instant', manualQuality);
+                    } else {
+                      setEngineMode('googlevideo');
+                    }
+                  }}
+                  className={`min-h-[34px] rounded-lg px-3 font-semibold transition-colors whitespace-nowrap ${
+                    !isEduMode && engineMode === 'googlevideo' && optMode === 'instant'
+                      ? 'bg-[#ff0033] text-white'
+                      : 'bg-white dark:bg-[#252528] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#343438]'
+                  }`}
+                >
+                  ⚡ 即再生MP4 (360p〜720p)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedServerNum('auto');
+                    setEngineMode('edu-classroom');
+                  }}
+                  className={`min-h-[34px] rounded-lg px-3 font-semibold transition-colors whitespace-nowrap ${
+                    engineMode === 'edu-classroom' || engineMode === 'edu-kahoot'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-white dark:bg-[#252528] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#343438]'
+                  }`}
+                >
+                  ⚡ Edu即再生 (署名Key付)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedServerNum('auto');
+                    setEngineMode('edu-workspace');
+                  }}
+                  className={`min-h-[34px] rounded-lg px-3 font-semibold transition-colors whitespace-nowrap ${
+                    engineMode === 'edu-workspace'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-white dark:bg-[#252528] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#343438]'
+                  }`}
+                >
+                  🚀 NoCookie即再生
+                </button>
+                <button
+                  type="button"
+                  onClick={handleActivateSafeRelay}
+                  disabled={loadingSafeRelay}
+                  className={`min-h-[34px] rounded-lg px-3 font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                    engineMode === 'safe-relay'
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-white dark:bg-[#252528] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#343438]'
+                  }`}
+                >
+                  {loadingSafeRelay ? '接続中...' : '🛡️ プロキシ中継'}
+                </button>
+              </div>
+            </div>
+
+            {sushiData && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 dark:border-[#2a2a30] pt-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono font-semibold text-[#52525b] dark:text-[#a1a1aa]">
+                    Sushi Hybrid ({sushiData.elapsedMs}ms):
+                  </span>
+                  {sushiData.sourcesTried.map((st) => (
+                    <span
+                      key={st.engine}
+                      title={st.detail}
+                      className={`rounded-md px-2 py-0.5 font-mono ${
+                        st.ok
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-zinc-200/70 dark:bg-[#26262c] text-[#71717a]'
+                      }`}
+                    >
+                      {st.engine}: {st.ok ? `${st.elapsedMs}ms` : 'N/A'}
+                    </span>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onInspectInApi(`/api/sushi/v1/video/${encodeURIComponent(videoId)}`)}
+                  className="font-mono text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+                >
+                  API JSON確認
+                </button>
+              </div>
+            )}
+          </div>
 
           {autoFallbackNote && (
             <div className="rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50 px-4 py-2 text-xs text-blue-700 dark:text-blue-300">

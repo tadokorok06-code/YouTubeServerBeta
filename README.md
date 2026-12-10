@@ -46,6 +46,13 @@ PORT=3000 npm start
 
 起動後、ブラウザで **`http://localhost:3000`** にアクセスしてください。
 
+### クラウド環境へのデプロイ方法 (Render / Railway / VPS)
+
+1. GitHub リポジトリ (`https://github.com/tadokorok06-code/sushi-tool-app`) を接続します。
+2. **Build Command**: `npm install && npm run build`
+3. **Start Command**: `npm start`
+4. **環境変数**: `PORT=3000`（プラットフォームが自動設定する場合は不要）、Gemini API 利用時は `GEMINI_API_KEY` を設定してください。
+
 ## 環境変数
 
 - `PORT` (デフォルト: `3000`): 待ち受けポート番号。
