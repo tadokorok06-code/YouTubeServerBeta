@@ -338,20 +338,20 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             </form>
           </section>
 
-          {/* Section 4: About / Repository / Port 3000 / GitHub Deploy */}
+          {/* Section 4: About / Repository / GitHub Deploy */}
           <section className="flex flex-col gap-3 rounded-xl border border-zinc-200 dark:border-[#2a2a2a] bg-[#f8f8f8] dark:bg-[#121212] p-4 text-xs">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Info className="h-4 w-4 text-[#606060] dark:text-[#aaaaaa] shrink-0" />
                 <h3 className="text-sm font-semibold text-[#0f0f0f] dark:text-white">
-                  このサイトの概要・制作者・GitHub デプロイ方法
+                  このサイトの概要・GitHub デプロイ方法
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   const cmd =
-                    'git clone https://github.com/yaju114514810/YouTubeServerBeta.git && cd YouTubeServerBeta && npm install && npm run build && PORT=3000 npm start';
+                    'git clone https://github.com/yaju114514810/YouTubeServerBeta.git && cd YouTubeServerBeta && npm install && npm run build && npm start';
                   navigator.clipboard?.writeText(cmd).then(() => {
                     setCopiedDeployCmd(true);
                     window.setTimeout(() => setCopiedDeployCmd(false), 1800);
@@ -372,24 +372,10 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                 )}
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-              <div className="rounded-lg border border-zinc-200/80 dark:border-[#2a2a2a] bg-white dark:bg-[#181818] px-3 py-2">
-                <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa] block">制作者</span>
-                <span className="font-semibold text-[#0f0f0f] dark:text-white">寿司</span>
-              </div>
-              <div className="rounded-lg border border-zinc-200/80 dark:border-[#2a2a2a] bg-white dark:bg-[#181818] px-3 py-2">
-                <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa] block">概要</span>
-                <span className="font-semibold text-[#0f0f0f] dark:text-white">6ch民</span>
-              </div>
-              <div className="rounded-lg border border-zinc-200/80 dark:border-[#2a2a2a] bg-white dark:bg-[#181818] px-3 py-2">
-                <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa] block">起動ポート</span>
-                <span className="font-mono font-semibold text-[#0f0f0f] dark:text-white">Port 3000</span>
-              </div>
-            </div>
             <pre className="overflow-x-auto rounded-lg bg-[#0f0f13] p-2.5 font-mono text-[11px] leading-relaxed text-zinc-200">
 {`git clone https://github.com/yaju114514810/YouTubeServerBeta.git
 cd YouTubeServerBeta && npm install && npm run build
-PORT=3000 npm start  # 開発時は npm run dev`}
+npm start  # 開発時は npm run dev`}
             </pre>
             <p className="text-[11px] leading-relaxed text-[#606060] dark:text-[#aaaaaa]">
               Render / Railway へデプロイする場合は Build Command に <code className="font-mono">npm install &amp;&amp; npm run build</code>、Start Command に <code className="font-mono">npm start</code> を設定してください。

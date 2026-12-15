@@ -904,12 +904,6 @@ export default function App() {
             <footer className="mt-10 border-t border-zinc-200/80 dark:border-[#242428] pt-5 pb-2 flex flex-wrap items-center justify-between gap-3 text-xs text-[#606060] dark:text-[#8e8e98]">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="font-semibold text-[#0f0f0f] dark:text-[#e5e5ea]">寿司tube</span>
-                <span aria-hidden="true">·</span>
-                <span>制作者: 寿司</span>
-                <span aria-hidden="true">·</span>
-                <span>概要: 6ch民</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono">Port 3000</span>
                 {siteStats && (
                   <>
                     <span aria-hidden="true">·</span>

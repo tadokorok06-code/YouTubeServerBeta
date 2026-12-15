@@ -455,7 +455,7 @@ export function PlayerView({
         setEduConfig(sushiRes.eduEmbed);
       }
 
-      // Merge integrated stream engine results (外部API 1: Invidious / 外部API 2: Zernio / 外部API 3: AceThinker)
+      // Merge integrated stream engine results (外部API 1: Invidious / 外部API 2: Zernio / 外部API 3: AceThinker / 外部API 4: MuraTube)
       if (
         !data.directStreamAvailable &&
         sushiRes &&
@@ -2156,7 +2156,7 @@ export function PlayerView({
                   }`}
                 >
                   <Layers className="h-3.5 w-3.5 shrink-0" />
-                  <span>{loadingSushi ? '解析中...' : '統合再生 (外部API 1-3)'}</span>
+                  <span>{loadingSushi ? '解析中...' : '統合再生 (外部API 1-4)'}</span>
                 </button>
                 <button
                   type="button"
@@ -2286,7 +2286,7 @@ export function PlayerView({
               </div>
             </div>
 
-            {/* Collapsible Advanced Drawer: Server Picker, Fine Engines & 外部API 1-3 Diagnostics */}
+            {/* Collapsible Advanced Drawer: Server Picker, Fine Engines & 外部API 1-4 Diagnostics */}
             {showAdvancedControls && (
               <div className="flex flex-col gap-2.5 border-t border-zinc-200/80 dark:border-[#2a2a30] pt-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2442,7 +2442,7 @@ export function PlayerView({
                       </>
                     ) : (
                       <span className="text-[#71717a]">
-                        外部API 1 (Invidious) / 外部API 2 (Zernio) / 外部API 3 (AceThinker)
+                        外部API 1 (Invidious) / 外部API 2 (Zernio) / 外部API 3 (AceThinker) / 外部API 4 (MuraTube)
                       </span>
                     )}
                   </div>

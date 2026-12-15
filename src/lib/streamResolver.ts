@@ -47,7 +47,7 @@ function rankHosts(hosts: string[]): string[] {
 
 function reportLiveNodeToServer(
   url: string,
-  category: 'invidious' | 'zernio' | 'piped',
+  category: 'invidious' | 'zernio' | 'piped' | 'muratube',
   ok: boolean,
   streamVerified: boolean,
   latencyMs: number,
@@ -111,7 +111,7 @@ export interface BrowserResolvedStreams {
   hlsManifestUrl?: string;
   hlsProxyUrl?: string;
   sourceHost: string;
-  category?: 'invidious' | 'zernio' | 'piped';
+  category?: 'invidious' | 'zernio' | 'piped' | 'muratube';
   attempts?: ExternalRecoveryAttempt[];
 }
 

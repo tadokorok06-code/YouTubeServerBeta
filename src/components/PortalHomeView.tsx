@@ -569,12 +569,12 @@ export function PortalHomeView({
         </section>
       )}
 
-      {/* Site Overview · Author (寿司 / 6ch民) · GitHub Deploy Guide */}
+      {/* Site Overview · GitHub Deploy Guide */}
       <section className="rounded-3xl border border-zinc-200 dark:border-[#27272e] bg-white dark:bg-[#151518] p-5 sm:p-7 flex flex-col gap-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/80 dark:border-[#24242a] pb-4">
           <div className="flex flex-col gap-1">
             <h2 className="text-base sm:text-lg font-extrabold text-[#0f0f0f] dark:text-white">
-              このサイトの概要 · 制作者 · GitHub デプロイ方法
+              このサイトの概要 · GitHub デプロイ方法
             </h2>
             <p className="text-xs text-[#606060] dark:text-[#9ca3af]">
               YouTube爆速再生・寿司Proxy・Pixiv(R-18)・漫画・Scratch・PeteZahゲーム・寿司AIを統合したマルチツールです。
@@ -657,25 +657,11 @@ export function PortalHomeView({
           </div>
         )}
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-          <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5">
-            <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">制作者</span>
-            <span className="mt-0.5 block text-sm font-extrabold text-[#0f0f0f] dark:text-white">寿司</span>
-          </div>
-          <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5">
-            <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">概要</span>
-            <span className="mt-0.5 block text-sm font-extrabold text-[#0f0f0f] dark:text-white">6ch民</span>
-          </div>
-          <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5">
-            <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">起動ポート</span>
-            <span className="mt-0.5 block font-mono text-sm font-bold text-[#ff0033]">Port 3000</span>
-          </div>
-          <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5 min-w-0">
-            <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">GitHub リポジトリ</span>
-            <span className="mt-0.5 block truncate font-mono text-xs font-semibold text-blue-600 dark:text-blue-400">
-              yaju114514810/YouTubeServerBeta
-            </span>
-          </div>
+        <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5 min-w-0">
+          <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">GitHub リポジトリ</span>
+          <span className="mt-0.5 block truncate font-mono text-xs font-semibold text-blue-600 dark:text-blue-400">
+            yaju114514810/YouTubeServerBeta
+          </span>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -683,13 +669,13 @@ export function PortalHomeView({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-[#0f0f0f] dark:text-white">
                 <Terminal className="h-4 w-4 text-[#ff0033]" />
-                <span>ローカル / 自前サーバー起動手順 (Port 3000)</span>
+                <span>ローカル / 自前サーバー起動手順</span>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   const cmd =
-                    'git clone https://github.com/yaju114514810/YouTubeServerBeta.git\ncd YouTubeServerBeta\nnpm install\nnpm run build\nPORT=3000 npm start';
+                    'git clone https://github.com/yaju114514810/YouTubeServerBeta.git\ncd YouTubeServerBeta\nnpm install\nnpm run build\nnpm start';
                   navigator.clipboard?.writeText(cmd).then(() => {
                     setCopiedDeploy(true);
                     window.setTimeout(() => setCopiedDeploy(false), 1800);
@@ -714,9 +700,9 @@ export function PortalHomeView({
 {`git clone https://github.com/yaju114514810/YouTubeServerBeta.git
 cd YouTubeServerBeta
 npm install
-# 開発起動 (Port 3000): npm run dev
+# 開発起動: npm run dev
 # 本番ビルド＆起動:
-npm run build && PORT=3000 npm start`}
+npm run build && npm start`}
             </pre>
           </div>
 

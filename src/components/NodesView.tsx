@@ -281,7 +281,7 @@ export function NodesView() {
           <span className="font-mono text-xs text-[#606060] dark:text-[#aaaaaa] tabular-nums">
             {liveReport
               ? `遅延 ${liveReport.summary.degraded} · 停止 ${liveReport.summary.dead} (${liveReport.elapsedMs || 0} ms)`
-              : 'Invidious / Zernio / Piped を検査中'}
+              : 'Invidious / Zernio / Piped / MuraTube を検査中'}
           </span>
         </div>
 
@@ -319,7 +319,7 @@ export function NodesView() {
             <div className="flex items-center gap-2">
               <Activity className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
               <h2 className="text-sm sm:text-base font-bold text-[#0f0f0f] dark:text-white">
-                YouTube 外部サーバー生存チェッカー (Invidious / Zernio / Piped / PokeTube / Hyperpipe)
+                YouTube 外部サーバー生存チェッカー (Invidious / Zernio / Piped / PokeTube / Hyperpipe / MuraTube)
               </h2>
             </div>
             <p className="font-mono text-xs text-[#606060] dark:text-[#aaaaaa] tabular-nums">
@@ -364,6 +364,7 @@ export function NodesView() {
                 { id: 'piped', label: 'Piped' },
                 { id: 'poketube', label: 'PokeTube' },
                 { id: 'hyperpipe', label: 'Hyperpipe' },
+                { id: 'muratube', label: 'MuraTube' },
                 { id: 'self-cluster', label: '自前YT(15)' },
                 { id: 'proxy', label: 'Proxy(5)' },
               ] as const

@@ -464,6 +464,7 @@ export type LiveServerCategory =
   | 'piped'
   | 'poketube'
   | 'hyperpipe'
+  | 'muratube'
   | 'proxy';
 export type LiveServerStatus = 'alive' | 'degraded' | 'dead';
 
@@ -511,7 +512,7 @@ export interface LiveServersResponse {
 export interface ExternalRecoveryAttempt {
   serverName: string;
   url: string;
-  category: 'invidious' | 'zernio' | 'piped';
+  category: 'invidious' | 'zernio' | 'piped' | 'muratube';
   ok: boolean;
   latencyMs: number;
   detail: string;
@@ -521,7 +522,7 @@ export interface ExternalRecoveryResponse {
   ok: boolean;
   videoId: string;
   recoveredFrom: string | null;
-  serverCategory: 'invidious' | 'zernio' | 'piped' | null;
+  serverCategory: 'invidious' | 'zernio' | 'piped' | 'muratube' | null;
   adaptiveFormats: AdaptiveFormat[];
   formatStreams: FormatStream[];
   hlsManifestUrl?: string;
@@ -955,7 +956,7 @@ export interface ScratchExploreResponse {
 }
 
 // ---------------------------------------------------------------------------
-// 統合外部API (外部API 1: Invidious + 外部API 2: Zernio + 外部API 3: AceThinker + Edu)
+// 統合外部API (外部API 1: Invidious + 外部API 2: Zernio + 外部API 3: AceThinker + 外部API 4: MuraTube + Edu)
 // ---------------------------------------------------------------------------
 export interface SushiHybridSourceStatus {
   engine: string;

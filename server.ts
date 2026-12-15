@@ -1362,9 +1362,17 @@ const ZERNIO_DISCOVERY_BASES = [
   { id: 'zernio-app', name: 'Zernio Edge (app.zernio.com)', url: 'https://app.zernio.com', region: 'Global' },
 ];
 
+const MURATUBE_SERVERS = Array.from(
+  new Set(
+    [process.env.MURATUBE_SERVER, 'https://muratube.murajp.net']
+      .filter((u): u is string => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
+      .map((u) => u.trim().replace(/\/+$/, '')),
+  ),
+);
+
 interface ExternalNodeHealthRecord {
   url: string;
-  category: 'invidious' | 'zernio' | 'piped' | 'poketube' | 'hyperpipe' | 'proxy';
+  category: 'invidious' | 'zernio' | 'piped' | 'poketube' | 'hyperpipe' | 'muratube' | 'proxy';
   alive: boolean;
   streamVerified: boolean;
   latencyMs: number;
@@ -1428,7 +1436,7 @@ async function discoverDynamicExternalPools(customInvidiousUrl?: string, customZ
   invidious: { domain: string; uri: string; region: string; cors: boolean; uptimeHint: number }[];
   piped: { name: string; url: string; region: string }[];
   zernio: { id: string; name: string; url: string; region: string }[];
-  other: { id: string; name: string; url: string; category: 'poketube' | 'hyperpipe' | 'proxy' | 'piped'; probePath: string; region: string }[];
+  other: { id: string; name: string; url: string; category: 'poketube' | 'hyperpipe' | 'muratube' | 'proxy' | 'piped'; probePath: string; region: string }[];
 }> {
   const invMap = new Map<string, { domain: string; uri: string; region: string; cors: boolean; uptimeHint: number }>();
   const seenUrls = new Set<string>();
@@ -1450,7 +1458,18 @@ async function discoverDynamicExternalPools(customInvidiousUrl?: string, customZ
     seenUrls.add(p.url);
   }
 
-  const otherMap = new Map<string, { id: string; name: string; url: string; category: 'poketube' | 'hyperpipe' | 'proxy' | 'piped'; probePath: string; region: string }>();
+  const otherMap = new Map<string, { id: string; name: string; url: string; category: 'poketube' | 'hyperpipe' | 'muratube' | 'proxy' | 'piped'; probePath: string; region: string }>();
+  MURATUBE_SERVERS.forEach((mHost, idx) => {
+    otherMap.set(mHost, {
+      id: `muratube-${idx}`,
+      name: `外部API 4: MuraTube (${mHost.replace(/^https?:\/\//, '')})`,
+      url: mHost,
+      category: 'muratube',
+      probePath: '/api/health',
+      region: 'JP',
+    });
+    seenUrls.add(mHost);
+  });
   for (const o of CURATED_POKETUBE_AND_HYPERS) {
     otherMap.set(o.url, o);
     seenUrls.add(o.url);
@@ -1653,7 +1672,7 @@ async function discoverDynamicExternalPools(customInvidiousUrl?: string, customZ
   };
 }
 
-function getRankedExternalCandidates(category: 'invidious' | 'zernio' | 'piped', fallbackUrls: string[]): string[] {
+function getRankedExternalCandidates(category: 'invidious' | 'zernio' | 'piped' | 'muratube', fallbackUrls: string[]): string[] {
   const combined = new Set<string>(fallbackUrls.map((u) => u.replace(/\/+$/, '')));
   for (const rec of externalNodeRegistry.values()) {
     if (rec.category === category && (rec.alive || rec.streamVerified)) {
@@ -1755,6 +1774,7 @@ async function discoverUpstreamNodes(): Promise<InstanceNode[]> {
 //   外部API 1: Invidious (?local=true プロキシ)
 //   外部API 2: Zernio (Zernio + Pipedリレー)
 //   外部API 3: AceThinker API
+//   外部API 4: MuraTube API (muratube.murajp.net)
 //   + 正規 Dynamic Edu
 // ---------------------------------------------------------------------------
 const VERIFIED_INVIDIOUS_HOSTS = [
@@ -1769,8 +1789,14 @@ async function getDynamicEngineNodes(): Promise<{
   zernioHosts: string[];
   aceThinkerHosts: string[];
   invidiousHosts: string[];
+  muratubeHosts: string[];
 }> {
-  const cached = cacheGet<{ zernioHosts: string[]; aceThinkerHosts: string[]; invidiousHosts: string[] }>('sushi:engine:hosts:v2');
+  const cached = cacheGet<{
+    zernioHosts: string[];
+    aceThinkerHosts: string[];
+    invidiousHosts: string[];
+    muratubeHosts: string[];
+  }>('sushi:engine:hosts:v3');
   if (cached.hit && !cached.stale && cached.data) return cached.data;
 
   const fetchJsonArr = async (url: string): Promise<string[]> => {
@@ -1801,9 +1827,10 @@ async function getDynamicEngineNodes(): Promise<{
   );
   const aceThinkerHosts = Array.from(new Set(['https://api.acethinker.ai/downloader', ...aceRaw]));
   const invidiousHosts = Array.from(new Set([...VERIFIED_INVIDIOUS_HOSTS, ...inv1, ...inv2])).slice(0, 14);
+  const muratubeHosts = [...MURATUBE_SERVERS];
 
-  const bundle = { zernioHosts, aceThinkerHosts, invidiousHosts };
-  cacheSet('sushi:engine:hosts:v2', bundle, 300_000, 'external-api-hosts');
+  const bundle = { zernioHosts, aceThinkerHosts, invidiousHosts, muratubeHosts };
+  cacheSet('sushi:engine:hosts:v3', bundle, 300_000, 'external-api-hosts');
   return bundle;
 }
 
@@ -2208,7 +2235,191 @@ async function fetchAceThinkerStreams(videoId: string, timeoutMs = 3400): Promis
   }
 }
 
-// 統合YouTube API: 外部API 1 (Invidious ?local=true) + 外部API 2 (Zernio) + 外部API 3 (AceThinker) + Dynamic Edu
+// 外部API 4: MuraTube API (muratube.murajp.net)
+function resolveMuratubeMediaUrl(host: string, rawUrl: unknown): string {
+  const s = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (s.startsWith('/')) return `${host}${s}`;
+  return '';
+}
+
+async function fetchExternalApi4MuratubeStreams(videoId: string, timeoutMs = 2800): Promise<{
+  source: string;
+  host: string;
+  title?: string;
+  author?: string;
+  lengthSeconds?: number;
+  formatStreams: FormatStream[];
+  adaptiveFormats: AdaptiveFormat[];
+  hlsManifestUrl?: string;
+} | null> {
+  const { muratubeHosts } = await getDynamicEngineNodes();
+  const candidates = getRankedExternalCandidates('muratube', muratubeHosts).slice(0, 3);
+  if (candidates.length === 0) return null;
+
+  try {
+    return await Promise.any(
+      candidates.map(async (host) => {
+        const t0 = performance.now();
+        const res = await proxiedFetch(
+          `${host}/api/extract?id=${encodeURIComponent(videoId)}&platform=youtube`,
+          {
+            headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Accept: 'application/json' },
+            signal: AbortSignal.timeout(timeoutMs),
+          },
+        );
+        const ms = Math.round(performance.now() - t0);
+        if (!res.ok) {
+          recordExternalNodeOutcome(host, 'muratube', false, false, ms, res.status);
+          throw new Error(`HTTP ${res.status}`);
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const raw = (await res.json()) as any;
+        const d = raw?.data && typeof raw.data === 'object' ? raw.data : raw?.video && typeof raw.video === 'object' ? raw.video : raw;
+
+        const formatStreams: FormatStream[] = [];
+        const adaptiveFormats: AdaptiveFormat[] = [];
+
+        const pushStreamEntry = (
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          entry: any,
+          idx: number,
+          hint: 'auto' | 'prog' | 'video' | 'audio' = 'auto',
+        ) => {
+          const url = resolveMuratubeMediaUrl(host, entry?.url || entry?.streamUrl || entry?.src);
+          if (!url) return;
+          const mime = String(entry?.mimeType || entry?.type || '');
+          const container = String(entry?.container || entry?.ext || entry?.format || (mime.includes('webm') ? 'webm' : 'mp4')).toLowerCase();
+          const quality = String(entry?.qualityLabel || entry?.quality || (entry?.height ? `${entry.height}p` : '360p'));
+          const itag = String(entry?.itag || entry?.id || `mt_${idx}_${quality.replace(/\W+/g, '')}`);
+          const hasAudioFlag = entry?.hasAudio === true || entry?.audio === true;
+          const hasVideoFlag = entry?.hasVideo === true || entry?.video === true;
+          const isAudioOnly =
+            hint === 'audio' ||
+            entry?.audioOnly === true ||
+            mime.startsWith('audio/') ||
+            (!hasVideoFlag && (entry?.acodec && entry?.vcodec === 'none'));
+          const isVideoOnly =
+            hint === 'video' ||
+            entry?.videoOnly === true ||
+            (mime.startsWith('video/') && entry?.hasAudio === false) ||
+            (entry?.vcodec && entry?.vcodec !== 'none' && entry?.acodec === 'none');
+
+          if (isAudioOnly) {
+            adaptiveFormats.push({
+              bitrate: String(entry?.bitrate || '128000'),
+              url,
+              proxyUrl: `/latest_version?id=${encodeURIComponent(videoId)}&itag=${encodeURIComponent(itag)}&src=${encodeURIComponent(url)}`,
+              itag,
+              type: mime || (container === 'webm' ? 'audio/webm' : 'audio/mp4'),
+              container: container === 'm4a' ? 'mp4' : container,
+              encoding: String(entry?.acodec || entry?.codec || 'aac'),
+              qualityLabel: `Audio ${quality}`,
+              resolution: '',
+              audioQuality: String(entry?.audioQuality || 'AUDIO_QUALITY_MEDIUM'),
+              ...extractAudioTrackMeta(entry || {}),
+            });
+          } else if (isVideoOnly) {
+            adaptiveFormats.push({
+              bitrate: String(entry?.bitrate || '1500000'),
+              url,
+              proxyUrl: `/latest_version?id=${encodeURIComponent(videoId)}&itag=${encodeURIComponent(itag)}&src=${encodeURIComponent(url)}`,
+              itag,
+              type: mime || (container === 'webm' ? 'video/webm' : 'video/mp4'),
+              container,
+              encoding: String(entry?.vcodec || entry?.codec || 'h264'),
+              qualityLabel: `${quality} (外部API 4)`,
+              resolution: quality,
+              fps: typeof entry?.fps === 'number' ? entry.fps : undefined,
+            });
+          } else if (hint === 'prog' || hasAudioFlag || !entry?.videoOnly) {
+            formatStreams.push({
+              url,
+              proxyUrl: `/api/v1/stream/googlevideo/${encodeURIComponent(videoId)}?itag=${encodeURIComponent(itag)}&src=${encodeURIComponent(url)}`,
+              itag,
+              type: mime || (container === 'webm' ? 'video/webm' : 'video/mp4'),
+              quality,
+              container,
+              encoding: String(entry?.vcodec || entry?.codec || 'h264'),
+              qualityLabel: `${quality} (外部API 4)`,
+              resolution: quality,
+            });
+          }
+        };
+
+        const fmtLists: { arr: unknown; hint: 'auto' | 'prog' | 'video' | 'audio' }[] = [
+          { arr: d?.formatStreams, hint: 'prog' },
+          { arr: d?.progressiveStreams, hint: 'prog' },
+          { arr: d?.streams, hint: 'auto' },
+          { arr: d?.formats, hint: 'auto' },
+          { arr: d?.videoStreams, hint: 'auto' },
+          { arr: d?.adaptiveFormats, hint: 'auto' },
+          { arr: d?.audioStreams, hint: 'audio' },
+        ];
+        let counter = 0;
+        for (const group of fmtLists) {
+          if (Array.isArray(group.arr)) {
+            for (const entry of group.arr) {
+              pushStreamEntry(entry, counter++, group.hint);
+            }
+          }
+        }
+
+        const directUrl = resolveMuratubeMediaUrl(host, d?.url || d?.streamUrl || d?.videoUrl || d?.directUrl);
+        if (directUrl && formatStreams.length === 0) {
+          formatStreams.push({
+            url: directUrl,
+            proxyUrl: `/api/v1/stream/googlevideo/${encodeURIComponent(videoId)}?itag=18&src=${encodeURIComponent(directUrl)}`,
+            itag: '18',
+            type: 'video/mp4',
+            quality: '360p',
+            container: 'mp4',
+            encoding: 'h264',
+            qualityLabel: '360p (外部API 4)',
+            resolution: '360p',
+          });
+        }
+        const directAudio = resolveMuratubeMediaUrl(host, d?.audioUrl);
+        if (directAudio && !adaptiveFormats.some((a) => a.type.startsWith('audio/'))) {
+          adaptiveFormats.push({
+            bitrate: '128000',
+            url: directAudio,
+            proxyUrl: `/latest_version?id=${encodeURIComponent(videoId)}&itag=140&src=${encodeURIComponent(directAudio)}`,
+            itag: '140',
+            type: 'audio/mp4',
+            container: 'mp4',
+            encoding: 'aac',
+            qualityLabel: 'Audio (外部API 4)',
+            resolution: '',
+          });
+        }
+
+        const hlsManifestUrl = resolveMuratubeMediaUrl(host, d?.hlsManifestUrl || d?.hlsUrl || d?.hls) || undefined;
+        if (formatStreams.length === 0 && adaptiveFormats.length === 0 && !hlsManifestUrl) {
+          recordExternalNodeOutcome(host, 'muratube', true, false, ms, res.status);
+          throw new Error('Empty MuraTube streams');
+        }
+
+        recordExternalNodeOutcome(host, 'muratube', true, true, ms, res.status);
+        return {
+          source: `external-api-4:${host.replace(/^https?:\/\//, '')}`,
+          host,
+          title: typeof d?.title === 'string' ? decodeHtmlEntitiesDeep(d.title) : undefined,
+          author: typeof d?.author === 'string' ? decodeHtmlEntitiesDeep(d.author) : typeof d?.uploader === 'string' ? decodeHtmlEntitiesDeep(d.uploader) : undefined,
+          lengthSeconds: Number(d?.lengthSeconds || d?.duration || 0) || undefined,
+          formatStreams,
+          adaptiveFormats,
+          hlsManifestUrl,
+        };
+      }),
+    );
+  } catch {
+    return null;
+  }
+}
+
+// 統合YouTube API: 外部API 1 (Invidious ?local=true) + 外部API 2 (Zernio) + 外部API 3 (AceThinker) + 外部API 4 (MuraTube) + Dynamic Edu
 async function fetchSushiHybridStreams(videoId: string): Promise<SushiHybridResponse> {
   const t0 = performance.now();
   const sourcesTried: SushiHybridSourceStatus[] = [];
@@ -2236,10 +2447,11 @@ async function fetchSushiHybridStreams(videoId: string): Promise<SushiHybridResp
     }
   };
 
-  const [ext1Res, ext2Res, ext3Res, eduBundle] = await Promise.all([
+  const [ext1Res, ext2Res, ext3Res, ext4Res, eduBundle] = await Promise.all([
     timeEngine('外部API 1 (Invidious)', () => fetchExternalApi1InvidiousStreams(videoId, 2800)),
     timeEngine('外部API 2 (Zernio)', () => fetchExternalApi2ZernioStreams(videoId, 2600)),
     timeEngine('外部API 3 (AceThinker)', () => fetchAceThinkerStreams(videoId, 3200)),
+    timeEngine('外部API 4 (MuraTube)', () => fetchExternalApi4MuratubeStreams(videoId, 2800)),
     fetchDynamicEduConfig(false).catch(() => null),
   ]);
 
@@ -2253,12 +2465,14 @@ async function fetchSushiHybridStreams(videoId: string): Promise<SushiHybridResp
     { tag: '外部API 1 (Invidious)', data: ext1Res },
     { tag: '外部API 2 (Zernio)', data: ext2Res },
     { tag: '外部API 3 (AceThinker)', data: ext3Res },
+    { tag: '外部API 4 (MuraTube)', data: ext4Res },
   ];
 
   let title = '';
   let author = '';
   let lengthSeconds = 0;
   let activeSource = 'edu-fallback';
+  let discoveredHlsManifest = '';
 
   for (const s of allSets) {
     if (!s.data) continue;
@@ -2269,8 +2483,11 @@ async function fetchSushiHybridStreams(videoId: string): Promise<SushiHybridResp
     if (!lengthSeconds && 'lengthSeconds' in s.data && typeof s.data.lengthSeconds === 'number' && s.data.lengthSeconds) {
       lengthSeconds = s.data.lengthSeconds;
     }
+    if (!discoveredHlsManifest && 'hlsManifestUrl' in s.data && typeof s.data.hlsManifestUrl === 'string' && s.data.hlsManifestUrl) {
+      discoveredHlsManifest = s.data.hlsManifestUrl;
+    }
 
-    if (s.data.formatStreams.length > 0 && activeSource === 'edu-fallback') {
+    if ((s.data.formatStreams.length > 0 || s.data.adaptiveFormats.length > 0) && activeSource === 'edu-fallback') {
       activeSource = s.data.source;
     }
     for (const fmt of s.data.formatStreams) {
@@ -2305,8 +2522,9 @@ async function fetchSushiHybridStreams(videoId: string): Promise<SushiHybridResp
   const serverProxyUrl = bestProg
     ? `/api/v1/stream/googlevideo/${encodeURIComponent(videoId)}?itag=${encodeURIComponent(bestProg.itag)}&src=${encodeURIComponent(bestProg.url)}`
     : null;
-  const hlsProxyUrl =
-    (formatStreams.length > 0 || adaptiveFormats.length > 0) && FFMPEG_AVAILABLE
+  const hlsProxyUrl = discoveredHlsManifest
+    ? `/api/v1/stream/hls-proxy?url=${encodeURIComponent(discoveredHlsManifest)}`
+    : (formatStreams.length > 0 || adaptiveFormats.length > 0) && FFMPEG_AVAILABLE
       ? `/api/v1/stream/hls-gen/${encodeURIComponent(videoId)}/index.m3u8`
       : undefined;
 
@@ -2562,8 +2780,25 @@ async function fetchVideoViaExternalProxy(
     } as Partial<VideoResponse>;
   });
 
+  const muratubeTasks = MURATUBE_SERVERS.map(async () => {
+    const m = await fetchExternalApi4MuratubeStreams(videoId, timeoutMs);
+    if (!m) throw new Error('MuraTube unavailable');
+    const hasStreams = m.formatStreams.length > 0 || m.adaptiveFormats.length > 0 || Boolean(m.hlsManifestUrl);
+    if (requirePlayableStreams && !hasStreams) throw new Error('No MuraTube streams');
+    return {
+      title: m.title,
+      author: m.author,
+      lengthSeconds: m.lengthSeconds,
+      adaptiveFormats: m.adaptiveFormats,
+      formatStreams: m.formatStreams,
+      hlsManifestUrl: m.hlsManifestUrl,
+      directStreamAvailable: hasStreams,
+      upstreamSource: m.source,
+    } as Partial<VideoResponse>;
+  });
+
   try {
-    return await Promise.any([...invTasks, ...pipedTasks]);
+    return await Promise.any([...invTasks, ...pipedTasks, ...muratubeTasks]);
   } catch {
     return null;
   }
@@ -2650,6 +2885,44 @@ async function searchViaExternalProxy(q: string, type = 'video', sortBy = 'relev
             authorThumbnails: it.uploaderAvatar
               ? [{ url: proxyMediaUrl(String(it.uploaderAvatar)), width: 68, height: 68 }]
               : [],
+          };
+        })
+        .filter((x) => /^[a-zA-Z0-9_-]{6,20}$/.test(x.videoId));
+    }),
+    ...MURATUBE_SERVERS.map(async (baseUrl) => {
+      const res = await proxiedFetch(
+        `${baseUrl}/api/search?q=${encodeURIComponent(q)}&platform=youtube&page=0`,
+        { headers: { 'User-Agent': PRIVACY_USER_AGENTS[0] }, signal: AbortSignal.timeout(3000) },
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const d = (await res.json()) as any;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const items: any[] = Array.isArray(d) ? d : Array.isArray(d?.results) ? d.results : Array.isArray(d?.items) ? d.items : Array.isArray(d?.videos) ? d.videos : [];
+      if (items.length === 0) throw new Error('empty');
+      return items
+        .slice(0, 24)
+        .map((it): SearchVideoItem => {
+          const vid = String(it?.videoId || it?.id || (typeof it?.url === 'string' ? it.url.split('v=')[1]?.split('&')[0] : '') || '');
+          return {
+            type: 'video',
+            title: decodeHtmlEntitiesDeep(String(it?.title || 'Untitled Video')),
+            videoId: vid,
+            author: decodeHtmlEntitiesDeep(String(it?.author || it?.uploader || it?.channelName || 'YouTube Creator')),
+            authorId: String(it?.authorId || it?.channelId || ''),
+            authorUrl: '',
+            authorVerified: Boolean(it?.authorVerified || it?.verified),
+            videoThumbnails: buildThumbnails(vid),
+            description: decodeHtmlEntitiesDeep(String(it?.description || '')),
+            descriptionHtml: textToHtml(it?.description || ''),
+            viewCount: Number(it?.viewCount || it?.views || 0),
+            viewCountText: String(it?.viewCountText || formatViewsLabel(Number(it?.viewCount || it?.views || 0))),
+            published: Math.floor(Date.now() / 1000),
+            publishedText: formatCleanDateLabel(it?.publishedText || it?.uploadedDate),
+            lengthSeconds: Number(it?.lengthSeconds || it?.duration || 0),
+            liveNow: Boolean(it?.liveNow),
+            is4k: /\b(4k|8k|2160p|uhd|hdr)\b/i.test(String(it?.title || '')),
+            authorThumbnails: [],
           };
         })
         .filter((x) => /^[a-zA-Z0-9_-]{6,20}$/.test(x.videoId));
@@ -5318,7 +5591,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // 7a. GET /api/sushi/v1/video/:id (統合外部API 1/2/3 + Dynamic Edu エンジン)
+  // 7a. GET /api/sushi/v1/video/:id (統合外部API 1/2/3/4 + Dynamic Edu エンジン)
   app.get('/api/sushi/v1/video/:id', async (req, res) => {
     const videoId = String(req.params.id || '').trim();
     if (!/^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
@@ -5415,6 +5688,17 @@ async function startServer(): Promise<void> {
                 adaptiveFormats: a.adaptiveFormats,
                 directStreamAvailable: true,
                 upstreamSource: a.source,
+              }
+            : null,
+        ),
+        fetchExternalApi4MuratubeStreams(videoId, 2000).then((m) =>
+          m
+            ? {
+                formatStreams: m.formatStreams,
+                adaptiveFormats: m.adaptiveFormats,
+                hlsManifestUrl: m.hlsManifestUrl,
+                directStreamAvailable: true,
+                upstreamSource: m.source,
               }
             : null,
         ),
@@ -8642,14 +8926,16 @@ async function startServer(): Promise<void> {
                 ? '外部 PokeTube'
                 : o.category === 'hyperpipe'
                   ? '外部 Hyperpipe'
-                  : '外部フロントエンド/リレー',
+                  : o.category === 'muratube'
+                    ? '外部API 4 (MuraTube)'
+                    : '外部フロントエンド/リレー',
             url: o.url,
             region: o.region,
             statusCode: probe.statusCode,
             alive,
             latencyMs: probe.latencyMs,
             cors: true,
-            supportsStreams: (o.category === 'poketube' || o.category === 'hyperpipe') && alive !== 'dead',
+            supportsStreams: (o.category === 'poketube' || o.category === 'hyperpipe' || o.category === 'muratube') && alive !== 'dead',
             streamVerified: false,
             reliabilityScore: alive === 'alive' ? 75 : alive === 'degraded' ? 45 : 0,
             checkedAt,
@@ -8865,7 +9151,7 @@ async function startServer(): Promise<void> {
     const attempts: ExternalRecoveryAttempt[] = [];
     const raceTasks: Promise<{
       host: string;
-      category: 'invidious' | 'zernio' | 'piped';
+      category: 'invidious' | 'zernio' | 'piped' | 'muratube';
       adaptiveFormats: AdaptiveFormat[];
       formatStreams: FormatStream[];
       hlsManifestUrl?: string;
@@ -9069,6 +9355,42 @@ async function startServer(): Promise<void> {
             });
             throw err;
           }
+        })(),
+      );
+    }
+
+    for (const mHost of MURATUBE_SERVERS) {
+      raceTasks.push(
+        (async () => {
+          const t0 = performance.now();
+          const res = await fetchExternalApi4MuratubeStreams(videoId, 3800);
+          const ms = Math.round(performance.now() - t0);
+          if (!res) {
+            attempts.push({
+              serverName: mHost.replace(/^https?:\/\//, ''),
+              url: mHost,
+              category: 'muratube',
+              ok: false,
+              latencyMs: ms,
+              detail: 'MuraTube応答なし/502',
+            });
+            throw new Error('MuraTube unavailable');
+          }
+          attempts.push({
+            serverName: mHost.replace(/^https?:\/\//, ''),
+            url: mHost,
+            category: 'muratube',
+            ok: true,
+            latencyMs: ms,
+            detail: `${res.adaptiveFormats.length + res.formatStreams.length} ストリーム取得成功`,
+          });
+          return {
+            host: mHost,
+            category: 'muratube' as const,
+            adaptiveFormats: res.adaptiveFormats,
+            formatStreams: res.formatStreams,
+            hlsManifestUrl: res.hlsManifestUrl,
+          };
         })(),
       );
     }
@@ -9465,82 +9787,527 @@ async function startServer(): Promise<void> {
 
   const R18_SAFETY_NEGATIVES = '-loli -shota -toddler -underage -child';
 
-  async function resolveBooruSearchTag(query: string): Promise<string> {
-    const jpTagMap: Record<string, string> = {
-      miku: 'hatsune_miku',
-      '初音ミク': 'hatsune_miku',
-      'ミク': 'hatsune_miku',
-      '東方': 'touhou',
-      reimu: 'hakurei_reimu',
-      '霊夢': 'hakurei_reimu',
-      marisa: 'kirisame_marisa',
-      '魔理沙': 'kirisame_marisa',
-      'ブルアカ': 'blue_archive',
-      'ブルーアーカイブ': 'blue_archive',
-      '原神': 'genshin_impact',
-      fgo: 'fate/grand_order',
-      'フェイト': 'fate/grand_order',
-      rem: 'rem_(re:zero)',
-      'レム': 'rem_(re:zero)',
-      'オリジナル': 'original',
-      '風景': 'scenery',
-      'イラスト': '1girl',
-      '少女': '1girl',
-      'お姉さん': 'mature_female',
-      '人妻': 'milf',
-      '巨乳': 'large_breasts',
-      '美少女': '1girl',
-      'ホロライブ': 'hololive',
-      hololive: 'hololive',
-      'にじさんじ': 'nijisanji',
-      'ウマ娘': 'umamusume',
-      'アズレン': 'azur_lane',
-      'アズールレーン': 'azur_lane',
-      '艦これ': 'kantai_collection',
-      '崩壊スターレイル': 'honkai:_star_rail',
-      'スタレ': 'honkai:_star_rail',
-      'ゼンゼロ': 'zenless_zone_zero',
-      'ニケ': 'goddess_of_victory:_nikke',
-      'ぼっち': 'bocchi_the_rock!',
-      'フリーレン': 'sousou_no_frieren',
-      '推しの子': 'oshi_no_ko',
-      'リゼロ': 're:zero_kara_hajimeru_isekai_seikatsu',
-      'チェンソーマン': 'chainsaw_man',
-      'ワンピース': 'one_piece',
-      'ナルト': 'naruto',
-      'エヴァ': 'neon_genesis_evangelion',
-      'メイドラゴン': 'kobayashi-san_chi_no_maid_dragon',
-      '水着': 'swimsuit',
-      'メイド': 'maid',
-      '制服': 'school_uniform',
-      'バニー': 'bunny_girl',
-      '狐耳': 'fox_girl',
-      '猫耳': 'cat_girl',
-      r18: 'rating:explicit',
-      'ranking': 'order:rank',
-    };
-    const trimmed = query.trim();
-    if (!trimmed) return '';
-    const mapped = jpTagMap[trimmed] || jpTagMap[trimmed.toLowerCase()];
-    if (mapped) return mapped;
+  const JP_TO_BOORU_TAG_MAP: Record<string, string> = {
+    miku: 'hatsune_miku',
+    '初音ミク': 'hatsune_miku',
+    'ミク': 'hatsune_miku',
+    '東方': 'touhou',
+    '東方project': 'touhou',
+    reimu: 'hakurei_reimu',
+    '霊夢': 'hakurei_reimu',
+    '博麗霊夢': 'hakurei_reimu',
+    marisa: 'kirisame_marisa',
+    '魔理沙': 'kirisame_marisa',
+    '霧雨魔理沙': 'kirisame_marisa',
+    'ブルアカ': 'blue_archive',
+    'ブルーアーカイブ': 'blue_archive',
+    'シロコ': 'shiroko_(blue_archive)',
+    '砂狼シロコ': 'shiroko_(blue_archive)',
+    'ホシノ': 'hoshino_(blue_archive)',
+    'ヒナ': 'hina_(blue_archive)',
+    'アリス': 'alice_(blue_archive)',
+    'アスナ': 'asuna_(blue_archive)',
+    'トキ': 'toki_(blue_archive)',
+    'ミカ': 'mika_(blue_archive)',
+    '原神': 'genshin_impact',
+    '胡桃': 'hu_tao_(genshin_impact)',
+    '雷電将軍': 'raiden_shogun',
+    'フリーナ': 'furina_(genshin_impact)',
+    '甘雨': 'ganyu_(genshin_impact)',
+    '神里綾華': 'kamisato_ayaka',
+    '八重神子': 'yae_miko',
+    fgo: 'fate/grand_order',
+    'フェイト': 'fate/grand_order',
+    'セイバー': 'saber',
+    'マシュ': 'mash_kyrielight',
+    rem: 'rem_(re:zero)',
+    'レム': 'rem_(re:zero)',
+    'ラム': 'ram_(re:zero)',
+    'エミリア': 'emilia_(re:zero)',
+    'オリジナル': 'original',
+    '風景': 'scenery',
+    '背景': 'scenery',
+    'イラスト': '1girl',
+    '女の子': '1girl',
+    '少女': '1girl',
+    'お姉さん': 'mature_female',
+    '人妻': 'milf',
+    '巨乳': 'large_breasts',
+    '美少女': '1girl',
+    'ホロライブ': 'hololive',
+    hololive: 'hololive',
+    '宝鐘マリン': 'houshou_marine',
+    '星街すいせい': 'hoshimachi_suisei',
+    '兎田ぺこら': 'usada_pekora',
+    '白上フブキ': 'shirakami_fubuki',
+    '湊あくあ': 'minato_aqua',
+    'にじさんじ': 'nijisanji',
+    'ウマ娘': 'umamusume',
+    'アズレン': 'azur_lane',
+    'アズールレーン': 'azur_lane',
+    '艦これ': 'kantai_collection',
+    '崩壊スターレイル': 'honkai:_star_rail',
+    'スタレ': 'honkai:_star_rail',
+    'ゼンゼロ': 'zenless_zone_zero',
+    'ニケ': 'goddess_of_victory:_nikke',
+    'ぼっち': 'bocchi_the_rock!',
+    'ぼっち・ざ・ろっく': 'bocchi_the_rock!',
+    '後藤ひとり': 'gotoh_hitori',
+    'フリーレン': 'sousou_no_frieren',
+    '葬送のフリーレン': 'sousou_no_frieren',
+    'フェルン': 'fern_(sousou_no_frieren)',
+    '推しの子': 'oshi_no_ko',
+    'リゼロ': 're:zero_kara_hajimeru_isekai_seikatsu',
+    'チェンソーマン': 'chainsaw_man',
+    'マキマ': 'makima_(chainsaw_man)',
+    'パワー': 'power_(chainsaw_man)',
+    'ワンピース': 'one_piece',
+    'ナミ': 'nami_(one_piece)',
+    'ロビン': 'nico_robin',
+    'ナルト': 'naruto',
+    '鬼滅の刃': 'kimetsu_no_yaiba',
+    '甘露寺蜜璃': 'kanroji_mitsuri',
+    '胡蝶しのぶ': 'kochou_shinobu',
+    '呪術廻戦': 'jujutsu_kaisen',
+    'エヴァ': 'neon_genesis_evangelion',
+    'アスカ': 'souryuu_asuka_langley',
+    '綾波レイ': 'ayanami_rei',
+    'メイドラゴン': 'kobayashi-san_chi_no_maid_dragon',
+    'スパイファミリー': 'spy_x_family',
+    'ヨル': 'yor_forger',
+    'ちいかわ': 'chiikawa',
+    'ポケモン': 'pokemon',
+    '水着': 'swimsuit',
+    'ビキニ': 'bikini',
+    'メイド': 'maid',
+    '制服': 'school_uniform',
+    'バニー': 'bunny_girl',
+    'バニーガール': 'bunny_girl',
+    '狐耳': 'fox_girl',
+    '猫耳': 'cat_girl',
+    '黒髪': 'black_hair',
+    '銀髪': 'silver_hair',
+    '金髪': 'blonde_hair',
+    '長髪': 'long_hair',
+    '百合': 'yuri',
+    r18: 'rating:explicit',
+    ranking: 'order:rank',
+  };
 
-    if (/[^\x00-\x7f]/.test(trimmed)) {
-      const tr = await translateWithGoogleTranslate(trimmed, 'en').catch(() => '');
-      const cleanEn = tr
-        .toLowerCase()
-        .replace(/[^a-z0-9\s_-]/g, ' ')
-        .trim()
-        .split(/\s+/)
-        .filter((w) => w && !['the', 'a', 'an', 'of'].includes(w))
-        .slice(0, 2)
-        .join('_');
-      return cleanEn;
+  const EN_BOORU_TAG_TO_JP: Record<string, string> = {
+    hatsune_miku: '初音ミク',
+    touhou: '東方Project',
+    hakurei_reimu: '博麗霊夢',
+    kirisame_marisa: '霧雨魔理沙',
+    blue_archive: 'ブルーアーカイブ',
+    genshin_impact: '原神',
+    'fate/grand_order': 'Fate/Grand Order',
+    hololive: 'ホロライブ',
+    nijisanji: 'にじさんじ',
+    houshou_marine: '宝鐘マリン',
+    hoshimachi_suisei: '星街すいせい',
+    usada_pekora: '兎田ぺこら',
+    shirakami_fubuki: '白上フブキ',
+    sousou_no_frieren: '葬送のフリーレン',
+    frieren: 'フリーレン',
+    azur_lane: 'アズールレーン',
+    kantai_collection: '艦隊これくしょん',
+    umamusume: 'ウマ娘',
+    zenless_zone_zero: 'ゼンレスゾーンゼロ',
+    'honkai:_star_rail': '崩壊：スターレイル',
+    'goddess_of_victory:_nikke': '勝利の女神：NIKKE',
+    chainsaw_man: 'チェンソーマン',
+    kimetsu_no_yaiba: '鬼滅の刃',
+    kanroji_mitsuri: '甘露寺蜜璃',
+    neon_genesis_evangelion: '新世紀エヴァンゲリオン',
+    oshi_no_ko: '【推しの子】',
+    one_piece: 'ONE PIECE',
+    pokemon: 'ポケモン',
+    vocaloid: 'VOCALOID',
+    original: 'オリジナル',
+    scenery: '風景',
+    swimsuit: '水着',
+    bikini: 'ビキニ',
+    maid: 'メイド',
+    school_uniform: '制服',
+    seifuku: '制服',
+    bunny_girl: 'バニーガール',
+    fox_girl: '狐耳少女',
+    cat_girl: '猫耳少女',
+    large_breasts: 'スタイル抜群',
+    mature_female: 'お姉さん',
+    yuri: '百合',
+    '1girl': '美少女イラスト',
+    '2girls': '女の子イラスト',
+    solo: 'ソロイラスト',
+    uncensored: 'オリジナルイラスト',
+    thighhighs: 'ニーハイイラスト',
+    stockings: 'ストッキングイラスト',
+    lingerie: 'ランジェリー',
+    breasts: 'イラスト作品',
+    naked: 'アート作品',
+    nude: 'アート作品',
+    heels: 'ハイヒール',
+    high_heels: 'ハイヒール',
+    megane: 'メガネ',
+    glasses: 'メガネ',
+    bottomless: 'ボトムレス',
+    topless: 'トップレス',
+    blush: '赤面',
+    cum: 'オリジナルイラスト',
+    ass: 'ヒップ',
+    anus: 'イラスト作品',
+    anal: 'イラスト作品',
+    comic_aun: 'コミック阿吽',
+  };
+
+  // Generic/alphabetically-first NSFW or attribute tags on yande.re that make terrible standalone titles
+  const BOORU_FILLER_TAGS = new Set<string>([
+    'anal', 'anus', 'ass', 'bdsm', 'bikini', 'blush', 'bodysuit', 'bottomless', 'bra',
+    'breasts', 'censored', 'cleavage', 'clitoris', 'cum', 'dark_skin', 'dildo', 'dress',
+    'feet', 'female', 'futanari', 'garter_belt', 'glasses', 'gloves', 'hair_ornament', 'hairband',
+    'headband', 'heels', 'hentai', 'high_heels', 'long_hair', 'maid', 'masturbation', 'megane', 'midriff',
+    'naked', 'navel', 'nipples', 'no_bra', 'no_panties', 'nude', 'open_shirt', 'panties',
+    'pantsu', 'panty_pull', 'pantyhose', 'penis', 'photoshop', 'pubic_hair', 'pussy',
+    'pussy_juice', 'rape', 'red_eyes', 'ribbon', 'seifuku', 'sex', 'shirt_lift',
+    'short_hair', 'skirt_lift', 'solo', 'stockings', 'swimsuit', 'tail', 'tattoo',
+    'thighhighs', 'topless', 'uncensored', 'underwear', 'upskirt', 'vibrator', 'wet',
+    '1girl', '2girls', '3girls', 'multiple_girls', 'comic_aun', 'megami_magazine',
+    'nyantype', 'tagme', 'highres', 'absurdres',
+  ]);
+
+  const booruTagJpMap = new Map<string, string>(Object.entries(EN_BOORU_TAG_TO_JP));
+
+  function pickCleanJapaneseWikiName(otherNames: unknown): string {
+    if (!Array.isArray(otherNames)) return '';
+    const candidates = otherNames
+      .map((x) => String(x || '').trim().replace(/_/g, ' '))
+      .filter((s) => s.length >= 2 && s.length <= 28 && /[\u3040-\u30ff]/.test(s))
+      .filter((s) => !/(イラスト部|FA$|誕生祭|イラコン|の日$|生誕祭|コス$|衣装$)/i.test(s));
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => a.length - b.length);
+      return candidates[0];
     }
-    return trimmed.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_()/~:-]/g, '');
+    const kanjiFallback = otherNames
+      .map((x) => String(x || '').trim().replace(/_/g, ' '))
+      .find((s) => s.length >= 2 && s.length <= 20 && /[\u4e00-\u9fff]/.test(s));
+    return kanjiFallback || '';
   }
 
-  async function fetchBooruR18Artworks(query: string, page = 1): Promise<PixivIllustItem[]> {
-    const tagPart = await resolveBooruSearchTag(query);
+  async function hydrateBooruTagJapaneseNames(rawTags: string[]): Promise<void> {
+    const missing = Array.from(
+      new Set(
+        rawTags
+          .map((t) => t.trim().toLowerCase())
+          .filter((t) => t && !booruTagJpMap.has(t) && /^[a-z0-9_()/:!-]+$/i.test(t)),
+      ),
+    ).slice(0, 80);
+    if (missing.length === 0) return;
+
+    const chunks: string[][] = [];
+    for (let i = 0; i < missing.length; i += 35) {
+      chunks.push(missing.slice(i, i + 35));
+    }
+
+    await Promise.all(
+      chunks.map(async (chunk) => {
+        try {
+          const url = `https://danbooru.donmai.us/wiki_pages.json?search[title_comma]=${encodeURIComponent(chunk.join(','))}&limit=50`;
+          const r = await proxiedFetch(url, {
+            headers: { 'User-Agent': 'SushiTubeViewer/1.0 (+https://sushitube.local)', Accept: 'application/json' },
+            signal: AbortSignal.timeout(2600),
+          });
+          if (!r.ok) return;
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const pages = (await r.json()) as any[];
+          if (!Array.isArray(pages)) return;
+          for (const wp of pages) {
+            const key = String(wp?.title || '').trim().toLowerCase();
+            if (!key) continue;
+            const jp = pickCleanJapaneseWikiName(wp?.other_names);
+            if (jp) {
+              booruTagJpMap.set(key, jp);
+            }
+          }
+        } catch {
+          // non-fatal wiki lookup miss
+        }
+      }),
+    );
+  }
+
+  function formatCleanSubjectTitle(rawSubjectTags: string[], fallbackTitle: string): string {
+    const resolved: string[] = [];
+    for (const tag of rawSubjectTags) {
+      const k = tag.trim().toLowerCase();
+      if (!k) continue;
+      const jp = booruTagJpMap.get(k);
+      const label = jp || tag.replace(/_/g, ' ');
+      if (label && !resolved.some((r) => r.includes(label) || label.includes(r))) {
+        resolved.push(label);
+      }
+      if (resolved.length >= 2) break;
+    }
+    if (resolved.length === 2) return `${resolved[0]}（${resolved[1]}）`;
+    if (resolved.length === 1) return resolved[0];
+    return fallbackTitle;
+  }
+
+  async function localizePixivItemsToJapanese<T extends { id: string; title: string; tags?: string[] }>(
+    items: T[],
+    subjectTagsById?: Map<string, string[]>,
+  ): Promise<T[]> {
+    if (items.length === 0) return items;
+
+    const allSubjectTags: string[] = [];
+    if (subjectTagsById) {
+      for (const list of subjectTagsById.values()) {
+        for (const t of list) allSubjectTags.push(t);
+      }
+    }
+    for (const it of items) {
+      for (const t of (it.tags || []).slice(0, 4)) {
+        if (/^[a-z0-9_()/:!-]+$/i.test(t) && !BOORU_FILLER_TAGS.has(t.toLowerCase())) {
+          allSubjectTags.push(t);
+        }
+      }
+    }
+    await hydrateBooruTagJapaneseNames(allSubjectTags);
+
+    // Pre-translate any remaining English-only subject tags individually before joining titles
+    const unresolvedSubjectTags = Array.from(
+      new Set(
+        allSubjectTags
+          .map((t) => t.trim())
+          .filter((t) => {
+            const k = t.toLowerCase();
+            return k && !booruTagJpMap.has(k) && /^[a-z0-9_()/:!.\-'\s]+$/i.test(t);
+          }),
+      ),
+    ).slice(0, 40);
+    if (unresolvedSubjectTags.length > 0) {
+      try {
+        const cleanedInputs = unresolvedSubjectTags.map((t) =>
+          t.replace(/_\([^)]+\)$/g, '').replace(/_/g, ' ').trim(),
+        );
+        const { translations } = await translateStringsServer(cleanedInputs, 'ja');
+        unresolvedSubjectTags.forEach((rawTag, idx) => {
+          const tr = (translations[idx] || '').trim();
+          if (tr) {
+            booruTagJpMap.set(rawTag.toLowerCase(), tr);
+          }
+        });
+      } catch {
+        // non-fatal fallback
+      }
+    }
+
+    const candidateTitles = items.map((it) => {
+      const subj = subjectTagsById?.get(it.id);
+      if (subj && subj.length > 0) {
+        return formatCleanSubjectTitle(subj, it.title);
+      }
+      return it.title;
+    });
+
+    const translateIndices: number[] = [];
+    const translateInputs: string[] = [];
+    candidateTitles.forEach((title, idx) => {
+      const trimmed = (title || '').trim();
+      if (!trimmed) return;
+      const hasKana = /[\u3040-\u30ff]/.test(trimmed);
+      const hasHangulOrLatin = /[A-Za-z\uAC00-\uD7AF]/.test(trimmed);
+      if (!hasKana && hasHangulOrLatin) {
+        translateIndices.push(idx);
+        translateInputs.push(trimmed);
+      }
+    });
+
+    if (translateInputs.length > 0) {
+      try {
+        const { translations } = await translateStringsServer(translateInputs.slice(0, 40), 'ja');
+        translateIndices.slice(0, 40).forEach((itemIdx, pos) => {
+          const tr = (translations[pos] || '').trim();
+          if (tr) candidateTitles[itemIdx] = tr;
+        });
+      } catch {
+        // retain candidateTitles on translation fallback failure
+      }
+    }
+
+    return items.map((it, idx) => {
+      const rawTags = Array.isArray(it.tags) ? it.tags : [];
+      const localizedTags: string[] = [];
+      for (const t of rawTags) {
+        const cleanTag = String(t || '').trim();
+        if (!cleanTag) continue;
+        const jpTag = booruTagJpMap.get(cleanTag.toLowerCase());
+        const finalTag = jpTag || (/^[a-z0-9_()/:!-]+$/i.test(cleanTag) ? cleanTag.replace(/_/g, ' ') : cleanTag);
+        if (finalTag && !localizedTags.includes(finalTag)) localizedTags.push(finalTag);
+      }
+      return {
+        ...it,
+        title: candidateTitles[idx] || it.title,
+        tags: localizedTags,
+      };
+    });
+  }
+
+  async function resolveBooruSearchTags(query: string): Promise<{
+    danbooruTags: string[];
+    yandereTags: string[];
+    isRanking: boolean;
+  }> {
+    const trimmed = query.trim();
+    if (!trimmed || trimmed === 'order:rank' || trimmed.toLowerCase() === 'ranking' || trimmed === 'ランキング') {
+      return { danbooruTags: ['order:rank'], yandereTags: ['order:score'], isRanking: true };
+    }
+    if (trimmed.toLowerCase() === 'r18' || trimmed.toLowerCase() === 'r-18') {
+      return { danbooruTags: ['order:rank'], yandereTags: ['order:score'], isRanking: true };
+    }
+
+    const cacheKey = `booru:tagresolve:v2:${trimmed.toLowerCase()}`;
+    const cached = cacheGet<{ danbooruTags: string[]; yandereTags: string[]; isRanking: boolean }>(cacheKey);
+    if (cached.hit && cached.data) return cached.data;
+
+    const tokens = trimmed.split(/[\s　]+/).filter(Boolean).slice(0, 3);
+
+    const resolveSingleToken = async (tok: string): Promise<{ danTag: string; yanCandidates: string[] }> => {
+      const lower = tok.toLowerCase();
+      const mapped = JP_TO_BOORU_TAG_MAP[tok] || JP_TO_BOORU_TAG_MAP[lower];
+      if (mapped) {
+        booruTagJpMap.set(mapped.toLowerCase(), tok);
+        const stripped = mapped.replace(/_\([^)]+\)$/, '');
+        return {
+          danTag: mapped,
+          yanCandidates: stripped !== mapped ? [mapped, stripped] : [mapped],
+        };
+      }
+
+      if (/[^\x00-\x7f]/.test(tok)) {
+        const [acRes, wikiRes] = await Promise.allSettled([
+          proxiedFetch(
+            `https://danbooru.donmai.us/autocomplete.json?search[query]=${encodeURIComponent(tok)}&search[type]=tag_query&limit=6`,
+            { headers: { 'User-Agent': 'SushiTubeViewer/1.0', Accept: 'application/json' }, signal: AbortSignal.timeout(2800) },
+          ).then((r) => (r.ok ? r.json() : [])),
+          proxiedFetch(
+            `https://danbooru.donmai.us/wiki_pages.json?search[other_names_match]=${encodeURIComponent(`*${tok}*`)}&limit=5`,
+            { headers: { 'User-Agent': 'SushiTubeViewer/1.0', Accept: 'application/json' }, signal: AbortSignal.timeout(2800) },
+          ).then((r) => (r.ok ? r.json() : [])),
+        ]);
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const acList = acRes.status === 'fulfilled' && Array.isArray(acRes.value) ? (acRes.value as any[]) : [];
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const wikiList = wikiRes.status === 'fulfilled' && Array.isArray(wikiRes.value) ? (wikiRes.value as any[]) : [];
+
+        // Score autocomplete results: prefer character(4)/copyright(3) and exact Japanese antecedent match
+        const scoredAc = acList
+          .filter((a) => typeof a?.value === 'string' && a.value)
+          .map((a) => {
+            const val = String(a.value);
+            const ant = String(a.antecedent || '');
+            const cat = Number(a.category || 0);
+            let score = 0;
+            if (ant === tok) score += 100;
+            else if (ant.includes(tok)) score += 50;
+            if (cat === 4 || cat === 3) score += 30;
+            else if (cat === 1) score += 10;
+            score += Math.min(20, Math.log10(Math.max(1, Number(a.post_count || 1))) * 3);
+            return { val, ant, score };
+          })
+          .sort((a, b) => b.score - a.score);
+
+        let chosenTag = scoredAc[0]?.val || '';
+        if (!chosenTag && wikiList.length > 0) {
+          const exactWiki = wikiList.find(
+            (w) => Array.isArray(w?.other_names) && w.other_names.some((n: unknown) => String(n) === tok),
+          );
+          const pick = exactWiki || wikiList[0];
+          if (pick?.title) chosenTag = String(pick.title);
+        }
+
+        if (chosenTag) {
+          booruTagJpMap.set(chosenTag.toLowerCase(), tok);
+          const stripped = chosenTag.replace(/_\([^)]+\)$/, '');
+          const yanList = [chosenTag];
+          if (stripped !== chosenTag) yanList.push(stripped);
+          return { danTag: chosenTag, yanCandidates: yanList };
+        }
+
+        const tr = await translateWithGoogleTranslate(tok, 'en').catch(() => '');
+        const cleanEn = tr
+          .toLowerCase()
+          .replace(/[^a-z0-9\s_-]/g, ' ')
+          .trim()
+          .split(/\s+/)
+          .filter((w) => w && !['the', 'a', 'an', 'of'].includes(w))
+          .slice(0, 2)
+          .join('_');
+        if (cleanEn) booruTagJpMap.set(cleanEn, tok);
+        return { danTag: cleanEn, yanCandidates: cleanEn ? [cleanEn] : [] };
+      }
+
+      const asciiTag = lower.replace(/\s+/g, '_').replace(/[^a-z0-9_()/~:-]/g, '');
+      const stripped = asciiTag.replace(/_\([^)]+\)$/, '');
+      return {
+        danTag: asciiTag,
+        yanCandidates: stripped !== asciiTag ? [asciiTag, stripped] : [asciiTag],
+      };
+    };
+
+    const resolvedTokens = await Promise.all(tokens.map(resolveSingleToken));
+    const danbooruTags = resolvedTokens.map((r) => r.danTag).filter(Boolean).slice(0, 2);
+    const yandereTags = Array.from(new Set(resolvedTokens.flatMap((r) => r.yanCandidates))).filter(Boolean).slice(0, 3);
+
+    const out = { danbooruTags, yandereTags, isRanking: false };
+    cacheSet(cacheKey, out, 600_000, 'booru-tag-resolve');
+    return out;
+  }
+
+  function pickMeaningfulYandereSubjectTags(allTags: string[], preferredTags: string[] = []): string[] {
+    const prefSet = new Set(
+      preferredTags
+        .map((t) => t.trim().toLowerCase())
+        .filter((t) => t && !t.startsWith('-') && !t.includes(':')),
+    );
+    const matchedPref = allTags.filter((t) => prefSet.has(t.toLowerCase()));
+    const knownJp = allTags.filter(
+      (t) => !prefSet.has(t.toLowerCase()) && booruTagJpMap.has(t.toLowerCase()) && !BOORU_FILLER_TAGS.has(t.toLowerCase()),
+    );
+    const cleanMeaningful = allTags.filter(
+      (t) =>
+        !prefSet.has(t.toLowerCase()) &&
+        !booruTagJpMap.has(t.toLowerCase()) &&
+        !BOORU_FILLER_TAGS.has(t.toLowerCase()) &&
+        !/_\([a-z0-9_]+\)$/i.test(t),
+    );
+    const otherMeaningful = allTags.filter((t) => !BOORU_FILLER_TAGS.has(t.toLowerCase()));
+    const combined = Array.from(new Set([...matchedPref, ...knownJp, ...cleanMeaningful, ...otherMeaningful]));
+    if (combined.length > 0) return combined.slice(0, 2);
+    return allTags.filter((t) => !/^(anal|anus|ass|pussy|penis|cum|rape|sex)$/i.test(t)).slice(0, 2);
+  }
+
+  async function fetchBooruR18Artworks(
+    query: string,
+    page = 1,
+    ratingMode: PixivAgeMode = 'r18',
+  ): Promise<PixivIllustItem[]> {
+    const { danbooruTags, yandereTags, isRanking } = await resolveBooruSearchTags(query);
+    const subjectTagsById = new Map<string, string[]>();
+
+    const danRatingFilter =
+      ratingMode === 'safe'
+        ? 'rating:general'
+        : ratingMode === 'all'
+          ? ''
+          : 'rating:explicit';
+    const yanRatingFilter =
+      ratingMode === 'safe'
+        ? 'rating:s'
+        : ratingMode === 'all'
+          ? ''
+          : 'rating:e';
 
     const queryDanbooru = async (tagsStr: string): Promise<PixivIllustItem[]> => {
       try {
@@ -9571,20 +10338,34 @@ async function startServer(): Promise<void> {
           const largeRaw = isRenderableImageUrl(candLarge) ? candLarge : isRenderableImageUrl(candOrig) ? candOrig : thumbRaw;
           const origRaw = isRenderableImageUrl(candOrig) ? candOrig : largeRaw;
           if (!thumbRaw || !largeRaw) continue;
-          const tags = String(p?.tag_string_general || p?.tag_string || '').split(/\s+/).filter(Boolean).slice(0, 8);
+          const charTags = String(p?.tag_string_character || '').split(/\s+/).filter(Boolean);
+          const copyTags = String(p?.tag_string_copyright || '').split(/\s+/).filter(Boolean);
+          const genTags = String(p?.tag_string_general || '').split(/\s+/).filter(Boolean);
+          const meaningfulGen = genTags.filter((t) => !BOORU_FILLER_TAGS.has(t.toLowerCase()));
+          const subjectTags = [
+            ...charTags.slice(0, 1),
+            ...copyTags.slice(0, 1),
+          ];
+          if (subjectTags.length === 0) {
+            subjectTags.push(...(meaningfulGen.length ? meaningfulGen : genTags).slice(0, 2));
+          }
+          const itemId = `db_${p.id}`;
+          if (subjectTags.length > 0) subjectTagsById.set(itemId, subjectTags);
+          const isExplicit = p?.rating === 'e' || p?.rating === 'q';
+          const tags = [...charTags.slice(0, 2), ...copyTags.slice(0, 2), ...genTags].filter(Boolean).slice(0, 8);
           list.push({
-            id: `db_${p.id}`,
-            title: decodeHtmlEntitiesDeep(String(p?.tag_string_character || p?.tag_string_copyright || tags[0] || `Artwork #${p.id}`).replace(/_/g, ' ')),
+            id: itemId,
+            title: decodeHtmlEntitiesDeep(String(subjectTags[0] || `イラスト #${p.id}`).replace(/_/g, ' ')),
             userId: String(p?.uploader_id || 'danbooru'),
-            userName: decodeHtmlEntitiesDeep(String(p?.tag_string_artist || 'Artist').replace(/_/g, ' ')),
+            userName: decodeHtmlEntitiesDeep(String(p?.tag_string_artist || 'クリエイター').replace(/_/g, ' ')),
             thumbUrl: proxyPixivImgUrl(thumbRaw),
             regularUrl: proxyPixivImgUrl(largeRaw),
             originalUrl: proxyPixivImgUrl(origRaw),
             width: Number(p?.image_width || 800),
             height: Number(p?.image_height || 1000),
             pageCount: 1,
-            isR18: true,
-            xRestrict: 1,
+            isR18: isExplicit,
+            xRestrict: isExplicit ? 1 : 0,
             tags,
             bookmarkCount: typeof p?.fav_count === 'number' ? p.fav_count : undefined,
             createDate: formatCleanDateLabel(p?.created_at),
@@ -9620,22 +10401,27 @@ async function startServer(): Promise<void> {
           const largeRaw = isRenderableImageUrl(candSample) ? candSample : isRenderableImageUrl(candFile) ? candFile : thumbRaw;
           const origRaw = isRenderableImageUrl(candFile) ? candFile : largeRaw;
           if (!thumbRaw || !largeRaw) continue;
-          const tags = String(p?.tags || '').split(/\s+/).filter(Boolean).slice(0, 8);
-          if (tags.some((t) => /^(loli|shota|toddler|child)$/i.test(t))) continue;
+          const allTags = String(p?.tags || '').split(/\s+/).filter(Boolean);
+          if (allTags.some((t) => /^(loli|shota|toddler|child)$/i.test(t))) continue;
+          const subjectTags = pickMeaningfulYandereSubjectTags(allTags, [...yandereTags, ...danbooruTags]);
+          const itemId = `yr_${p.id}`;
+          if (subjectTags.length > 0) subjectTagsById.set(itemId, subjectTags);
+          const isExplicit = p?.rating === 'e' || p?.rating === 'q';
+          const displayTags = [...subjectTags, ...allTags.filter((t) => !subjectTags.includes(t))].slice(0, 8);
           list.push({
-            id: `yr_${p.id}`,
-            title: decodeHtmlEntitiesDeep(String(tags[0] || `Artwork #${p.id}`).replace(/_/g, ' ')),
+            id: itemId,
+            title: decodeHtmlEntitiesDeep(String(subjectTags[0] || `イラスト #${p.id}`).replace(/_/g, ' ')),
             userId: String(p?.creator_id || 'yandere'),
-            userName: decodeHtmlEntitiesDeep(String(p?.author || 'Artist').replace(/_/g, ' ')),
+            userName: decodeHtmlEntitiesDeep(String(p?.author || 'クリエイター').replace(/_/g, ' ')),
             thumbUrl: proxyPixivImgUrl(thumbRaw),
             regularUrl: proxyPixivImgUrl(largeRaw),
             originalUrl: proxyPixivImgUrl(origRaw),
             width: Number(p?.width || 800),
             height: Number(p?.height || 1000),
             pageCount: 1,
-            isR18: true,
-            xRestrict: 1,
-            tags,
+            isR18: isExplicit,
+            xRestrict: isExplicit ? 1 : 0,
+            tags: displayTags,
             bookmarkCount: typeof p?.score === 'number' ? p.score : undefined,
             createDate: p?.created_at ? formatCleanDateLabel(undefined, Number(p.created_at)) : undefined,
             sourceKind: 'yandere-r18',
@@ -9647,32 +10433,54 @@ async function startServer(): Promise<void> {
       }
     };
 
-    const danQuery = tagPart && tagPart !== 'order:rank' && tagPart !== 'rating:explicit'
-      ? `${tagPart} rating:explicit -filetype:mp4 -filetype:zip ${R18_SAFETY_NEGATIVES}`
-      : `order:rank rating:explicit -filetype:mp4 -filetype:zip ${R18_SAFETY_NEGATIVES}`;
-    const yandereQuery = tagPart && tagPart !== 'order:rank' && tagPart !== 'rating:explicit'
-      ? `${tagPart} rating:e ${R18_SAFETY_NEGATIVES}`
-      : `order:score rating:e ${R18_SAFETY_NEGATIVES}`;
+    const danTagStr = isRanking ? 'order:rank' : danbooruTags.join(' ');
+    const yanTagPrimary = isRanking ? 'order:score' : (yandereTags[0] || '');
+    const danQuery = [danTagStr, danRatingFilter, '-filetype:mp4 -filetype:zip', R18_SAFETY_NEGATIVES].filter(Boolean).join(' ');
+    const yandereQuery = [yanTagPrimary, yanRatingFilter, R18_SAFETY_NEGATIVES].filter(Boolean).join(' ');
 
-    const [dbRes, yrRes] = await Promise.all([queryDanbooru(danQuery), queryYandere(yandereQuery)]);
+    const [dbRes, yrRes] = await Promise.all([
+      danTagStr ? queryDanbooru(danQuery) : Promise.resolve([]),
+      yanTagPrimary ? queryYandere(yandereQuery) : Promise.resolve([]),
+    ]);
     let merged = [...dbRes, ...yrRes];
 
-    if (merged.length === 0 && tagPart && tagPart !== 'order:rank') {
-      const [dbWild, yrFallback] = await Promise.all([
-        queryDanbooru(`*${tagPart}* rating:explicit ${R18_SAFETY_NEGATIVES}`),
-        queryYandere(`order:score rating:e ${R18_SAFETY_NEGATIVES}`),
-      ]);
-      merged = [...dbWild, ...yrFallback];
+    // If stripped tag on yande.re works better or Danbooru needs broader rating/single-tag match for the SAME subject
+    if (merged.length < 4 && !isRanking && danbooruTags[0]) {
+      const strippedDan = danbooruTags[0].replace(/_\([^)]+\)$/, '');
+      const retryTasks: Promise<PixivIllustItem[]>[] = [];
+      if (dbRes.length === 0) {
+        retryTasks.push(
+          queryDanbooru(
+            [`*${strippedDan}*`, ratingMode === 'safe' ? 'rating:general' : 'rating:questionable,explicit', '-filetype:mp4 -filetype:zip', R18_SAFETY_NEGATIVES]
+              .filter(Boolean)
+              .join(' '),
+          ),
+        );
+      }
+      if (yrRes.length === 0 && yandereTags.length > 1) {
+        retryTasks.push(
+          queryYandere([yandereTags[1], yanRatingFilter, R18_SAFETY_NEGATIVES].filter(Boolean).join(' ')),
+        );
+      } else if (yrRes.length === 0 && strippedDan) {
+        retryTasks.push(
+          queryYandere([strippedDan, ratingMode === 'r18' ? '' : yanRatingFilter, R18_SAFETY_NEGATIVES].filter(Boolean).join(' ')),
+        );
+      }
+      if (retryTasks.length > 0) {
+        const retries = await Promise.all(retryTasks);
+        for (const list of retries) merged.push(...list);
+      }
     }
-    if (merged.length === 0) {
+
+    if (merged.length === 0 && isRanking) {
       const [dbRank, yrRank] = await Promise.all([
-        queryDanbooru(`order:rank rating:explicit ${R18_SAFETY_NEGATIVES}`),
-        queryYandere(`order:score rating:e ${R18_SAFETY_NEGATIVES}`),
+        queryDanbooru(`order:rank ${danRatingFilter} ${R18_SAFETY_NEGATIVES}`.trim()),
+        queryYandere(`order:score ${yanRatingFilter} ${R18_SAFETY_NEGATIVES}`.trim()),
       ]);
       merged = [...dbRank, ...yrRank];
     }
 
-    // Interleave cleanly so diverse proxy-safe R-18 works appear immediately
+    // Interleave cleanly so diverse proxy-safe works appear immediately
     const interleaved: PixivIllustItem[] = [];
     const seen = new Set<string>();
     const dbOnly = merged.filter((x) => x.id.startsWith('db_'));
@@ -9688,7 +10496,7 @@ async function startServer(): Promise<void> {
         interleaved.push(yrOnly[i]);
       }
     }
-    return interleaved.slice(0, 36);
+    return localizePixivItemsToJapanese(interleaved.slice(0, 36), subjectTagsById);
   }
 
   async function fetchBooruByPixivId(pixivId: string): Promise<PixivIllustDetail | null> {
@@ -9719,12 +10527,15 @@ async function startServer(): Promise<void> {
               height: Number(pg.image_height || 1000),
             };
           });
-          return {
+          const charTags = String(p0?.tag_string_character || '').split(/\s+/).filter(Boolean);
+          const copyTags = String(p0?.tag_string_copyright || '').split(/\s+/).filter(Boolean);
+          const subj = [...charTags.slice(0, 1), ...copyTags.slice(0, 1)];
+          const detail: PixivIllustDetail = {
             id: String(pixivId),
-            title: decodeHtmlEntitiesDeep(String(p0?.tag_string_character || p0?.tag_string_copyright || `Pixiv #${pixivId}`).replace(/_/g, ' ')),
+            title: decodeHtmlEntitiesDeep(String(subj[0] || `Pixiv #${pixivId}`).replace(/_/g, ' ')),
             description: decodeHtmlEntitiesDeep(String(p0?.tag_string || '')),
             userId: String(p0?.uploader_id || ''),
-            userName: decodeHtmlEntitiesDeep(String(p0?.tag_string_artist || 'Artist').replace(/_/g, ' ')),
+            userName: decodeHtmlEntitiesDeep(String(p0?.tag_string_artist || 'クリエイター').replace(/_/g, ' ')),
             thumbUrl: pages[0].thumbUrl,
             regularUrl: pages[0].regularUrl,
             originalUrl: pages[0].originalUrl,
@@ -9741,6 +10552,9 @@ async function startServer(): Promise<void> {
             sourceKind: 'danbooru-pixiv',
             pages,
           };
+          const subjMap = subj.length > 0 ? new Map([[detail.id, subj]]) : undefined;
+          const [localized] = await localizePixivItemsToJapanese([detail], subjMap);
+          return localized;
         }
       }
     } catch {
@@ -9875,7 +10689,7 @@ async function startServer(): Promise<void> {
     const modeRaw = String(req.query.mode || 'safe').toLowerCase();
     const mode: PixivAgeMode = modeRaw === 'r18' || modeRaw === 'all' ? modeRaw : 'safe';
     const page = Math.max(1, Number(req.query.page || 1) || 1);
-    const cacheKey = `pixiv:search:v2:${q.toLowerCase()}:${mode}:${page}:${Boolean(streamConfig.pixivCookie)}`;
+    const cacheKey = `pixiv:search:v4:${q.toLowerCase()}:${mode}:${page}:${Boolean(streamConfig.pixivCookie)}`;
 
     const cached = cacheGet<PixivSearchResponse>(cacheKey);
     if (cached.hit && !cached.stale && cached.data) {
@@ -9924,13 +10738,22 @@ async function startServer(): Promise<void> {
       }
 
       if ((mode === 'r18' && items.length === 0) || (mode === 'all' && !items.some((i) => i.isR18))) {
-        const r18Items = await fetchBooruR18Artworks(q, page).catch(() => []);
+        const r18Items = await fetchBooruR18Artworks(q, page, 'r18').catch(() => []);
         if (mode === 'r18') {
           items.splice(0, items.length, ...r18Items);
         } else {
           items.push(...r18Items.slice(0, 14));
+          if (items.length < 4) {
+            const safeFallback = await fetchBooruR18Artworks(q, page, 'safe').catch(() => []);
+            items.push(...safeFallback.slice(0, 14));
+          }
         }
+      } else if (mode === 'safe' && items.length < 4) {
+        const safeFallback = await fetchBooruR18Artworks(q, page, 'safe').catch(() => []);
+        items.push(...safeFallback.slice(0, 18));
       }
+
+      const localizedItems = await localizePixivItemsToJapanese(items);
 
       const payload: PixivSearchResponse = {
         ok: true,
@@ -9940,10 +10763,10 @@ async function startServer(): Promise<void> {
         authenticated: Boolean(streamConfig.pixivCookie),
         sourceNote: streamConfig.pixivCookie
           ? 'Pixiv公式プロキシ + 高互換マルチソース'
-          : 'サーバー画像プロキシ経由 (R-18はDanbooru+yande.reマルチプロキシ自動取得)',
-        items,
+          : 'サーバー画像プロキシ経由 (日本語タグ変換 + Danbooru/yande.re対応)',
+        items: localizedItems,
       };
-      if (items.length > 0) {
+      if (localizedItems.length > 0) {
         cacheSet(cacheKey, payload, 120_000, 'pixiv-search');
       }
       res.setHeader('X-Cache', 'MISS');
@@ -9957,7 +10780,7 @@ async function startServer(): Promise<void> {
     const modeRaw = String(req.query.mode || 'safe').toLowerCase();
     const mode: PixivAgeMode = modeRaw === 'r18' || modeRaw === 'all' ? modeRaw : 'safe';
     const page = Math.max(1, Number(req.query.page || 1) || 1);
-    const cacheKey = `pixiv:ranking:v2:${mode}:${page}:${Boolean(streamConfig.pixivCookie)}`;
+    const cacheKey = `pixiv:ranking:v4:${mode}:${page}:${Boolean(streamConfig.pixivCookie)}`;
 
     const cached = cacheGet<PixivSearchResponse>(cacheKey);
     if (cached.hit && !cached.stale && cached.data) {
@@ -10007,13 +10830,15 @@ async function startServer(): Promise<void> {
       }
 
       if ((mode === 'r18' && items.length === 0) || (mode === 'all' && !items.some((i) => i.isR18))) {
-        const r18Items = await fetchBooruR18Artworks('order:rank', page).catch(() => []);
+        const r18Items = await fetchBooruR18Artworks('order:rank', page, 'r18').catch(() => []);
         if (mode === 'r18') {
           items.splice(0, items.length, ...r18Items);
         } else {
           items.push(...r18Items.slice(0, 14));
         }
       }
+
+      const localizedItems = await localizePixivItemsToJapanese(items);
 
       const payload: PixivSearchResponse = {
         ok: true,
@@ -10023,10 +10848,10 @@ async function startServer(): Promise<void> {
         authenticated: Boolean(streamConfig.pixivCookie),
         sourceNote: streamConfig.pixivCookie
           ? 'Pixiv公式プロキシ + R-18直結中'
-          : 'サーバー画像プロキシ経由 (R-18はDanbooru+yande.reマルチプロキシで確実表示)',
-        items,
+          : 'サーバー画像プロキシ経由 (日本語表示 + Danbooru/yande.re対応)',
+        items: localizedItems,
       };
-      if (items.length > 0) {
+      if (localizedItems.length > 0) {
         cacheSet(cacheKey, payload, 180_000, 'pixiv-ranking');
       }
       res.setHeader('X-Cache', 'MISS');
@@ -10043,7 +10868,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const cacheKey = `pixiv:illust:v4:${rawId}`;
+    const cacheKey = `pixiv:illust:v6:${rawId}`;
     const cached = cacheGet<{ ok: boolean; illust: PixivIllustDetail }>(cacheKey);
     if (cached.hit && !cached.stale && cached.data) {
       res.setHeader('X-Cache', 'HIT');
@@ -10078,13 +10903,15 @@ async function startServer(): Promise<void> {
         const thumbProxied = proxyPixivImgUrl(thumbRaw);
         const regProxied = proxyPixivImgUrl(regRaw);
         const origProxied = proxyPixivImgUrl(origRaw);
-        const tags = String(p?.tags || '').split(/\s+/).filter(Boolean).slice(0, 16);
-        const detail: PixivIllustDetail = {
+        const allTags = String(p?.tags || '').split(/\s+/).filter(Boolean);
+        const subjectTags = pickMeaningfulYandereSubjectTags(allTags);
+        const tags = [...subjectTags, ...allTags.filter((t) => !subjectTags.includes(t))].slice(0, 16);
+        const rawDetail: PixivIllustDetail = {
           id: rawId,
-          title: decodeHtmlEntitiesDeep(String(tags[0] || `Artwork #${postId}`).replace(/_/g, ' ')),
+          title: decodeHtmlEntitiesDeep(String(subjectTags[0] || `イラスト #${postId}`).replace(/_/g, ' ')),
           description: decodeHtmlEntitiesDeep(String(p?.tags || '')),
           userId: String(p?.creator_id || 'yandere'),
-          userName: decodeHtmlEntitiesDeep(String(p?.author || 'Artist').replace(/_/g, ' ')),
+          userName: decodeHtmlEntitiesDeep(String(p?.author || 'クリエイター').replace(/_/g, ' ')),
           thumbUrl: thumbProxied,
           regularUrl: regProxied,
           originalUrl: origProxied,
@@ -10109,6 +10936,7 @@ async function startServer(): Promise<void> {
             height: Number(p?.height || 1000),
           }],
         };
+        const [detail] = await localizePixivItemsToJapanese([rawDetail], new Map([[rawId, subjectTags]]));
         const outPayload = { ok: true, illust: detail };
         cacheSet(cacheKey, outPayload, 600_000, 'yandere-detail');
         res.json(outPayload);
@@ -10136,12 +10964,19 @@ async function startServer(): Promise<void> {
         const thumbProxied = proxyPixivImgUrl(thumbRaw);
         const regProxied = proxyPixivImgUrl(regRaw);
         const origProxied = proxyPixivImgUrl(origRaw);
-        const detail: PixivIllustDetail = {
+        const charTags = String(p?.tag_string_character || '').split(/\s+/).filter(Boolean);
+        const copyTags = String(p?.tag_string_copyright || '').split(/\s+/).filter(Boolean);
+        const genTags = String(p?.tag_string_general || '').split(/\s+/).filter(Boolean);
+        const subjectTags = [...charTags.slice(0, 1), ...copyTags.slice(0, 1)];
+        if (subjectTags.length === 0) {
+          subjectTags.push(...genTags.filter((t) => !BOORU_FILLER_TAGS.has(t.toLowerCase())).slice(0, 2));
+        }
+        const rawDetail: PixivIllustDetail = {
           id: rawId,
-          title: decodeHtmlEntitiesDeep(String(p?.tag_string_character || p?.tag_string_copyright || `Artwork #${postId}`).replace(/_/g, ' ')),
+          title: decodeHtmlEntitiesDeep(String(subjectTags[0] || `イラスト #${postId}`).replace(/_/g, ' ')),
           description: decodeHtmlEntitiesDeep(String(p?.tag_string || '')),
           userId: String(p?.uploader_id || ''),
-          userName: decodeHtmlEntitiesDeep(String(p?.tag_string_artist || 'Artist').replace(/_/g, ' ')),
+          userName: decodeHtmlEntitiesDeep(String(p?.tag_string_artist || 'クリエイター').replace(/_/g, ' ')),
           thumbUrl: thumbProxied,
           regularUrl: regProxied,
           originalUrl: origProxied,
@@ -10150,7 +10985,7 @@ async function startServer(): Promise<void> {
           pageCount: 1,
           isR18: p?.rating === 'e' || p?.rating === 'q',
           xRestrict: p?.rating === 'e' || p?.rating === 'q' ? 1 : 0,
-          tags: String(p?.tag_string_general || '').split(/\s+/).filter(Boolean).slice(0, 16),
+          tags: [...charTags.slice(0, 2), ...copyTags.slice(0, 2), ...genTags].slice(0, 16),
           bookmarkCount: Number(p?.fav_count || 0),
           likeCount: Number(p?.fav_count || 0),
           commentCount: 0,
@@ -10166,6 +11001,7 @@ async function startServer(): Promise<void> {
             height: Number(p?.image_height || 1000),
           }],
         };
+        const [detail] = await localizePixivItemsToJapanese([rawDetail], new Map([[rawId, subjectTags]]));
         const outPayload = { ok: true, illust: detail };
         cacheSet(cacheKey, outPayload, 600_000, 'danbooru-detail');
         res.json(outPayload);
@@ -10260,14 +11096,14 @@ async function startServer(): Promise<void> {
       }
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const rawTags: string[] = Array.isArray(b?.tags?.tags) ? b.tags.tags.map((t: any) => decodeHtmlEntitiesDeep(String(t?.tag || ''))) : [];
+      const rawTags: string[] = Array.isArray(b?.tags?.tags) ? b.tags.tags.map((t: any) => decodeHtmlEntitiesDeep(String(t?.translation?.ja || t?.tag || ''))) : [];
       const plainDesc = decodeHtmlEntitiesDeep(
         String(b.description || '')
           .replace(/<br\s*\/?>/gi, '\n')
           .replace(/<[^>]+>/g, ''),
       );
 
-      const detail: PixivIllustDetail = {
+      const rawDetail: PixivIllustDetail = {
         id: String(b.id || numericId),
         title: decodeHtmlEntitiesDeep(String(b.title || b.illustTitle || '無題')),
         description: plainDesc,
@@ -10290,6 +11126,7 @@ async function startServer(): Promise<void> {
         sourceKind: 'pixiv',
         pages,
       };
+      const [detail] = await localizePixivItemsToJapanese([rawDetail]);
 
       const outPayload = { ok: true, illust: detail };
       cacheSet(cacheKey, outPayload, 600_000, 'pixiv-detail');
@@ -15644,19 +16481,52 @@ app.listen(PORT, '0.0.0.0', () => {
 
     try {
       if (platform === 'pixiv') {
-        const r = await proxiedFetch(
-          `https://www.pixiv.net/rpc/cps.php?keyword=${encodeURIComponent(clean)}&lang=ja`,
-          {
-            headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Referer: 'https://www.pixiv.net/' },
-            signal: AbortSignal.timeout(2200),
-          },
-        ).catch(() => null);
-        if (r?.ok) {
+        const lowerClean = clean.toLowerCase();
+        for (const jpKey of Object.keys(JP_TO_BOORU_TAG_MAP)) {
+          if (/[\u3040-\u30ff\u4e00-\u9fff]/.test(jpKey) && jpKey.toLowerCase().includes(lowerClean)) {
+            pushUnique(jpKey);
+          }
+        }
+        const [cpsRes, danAutoRes] = await Promise.all([
+          proxiedFetch(
+            `https://www.pixiv.net/rpc/cps.php?keyword=${encodeURIComponent(clean)}&lang=ja`,
+            {
+              headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Referer: 'https://www.pixiv.net/' },
+              signal: AbortSignal.timeout(2200),
+            },
+          ).catch(() => null),
+          proxiedFetch(
+            `https://danbooru.donmai.us/autocomplete.json?search[query]=${encodeURIComponent(clean)}&search[type]=tag_query&limit=10`,
+            {
+              headers: { 'User-Agent': 'SushiTubeViewer/1.0 (+https://sushitube.local)', Accept: 'application/json' },
+              signal: AbortSignal.timeout(2200),
+            },
+          ).catch(() => null),
+        ]);
+        if (cpsRes?.ok) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const j = (await r.json().catch(() => null)) as any;
+          const j = (await cpsRes.json().catch(() => null)) as any;
           if (Array.isArray(j?.candidates)) {
             for (const c of j.candidates) {
               if (c?.tag_name) pushUnique(String(c.tag_name));
+            }
+          }
+        }
+        if (danAutoRes?.ok) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const arr = (await danAutoRes.json().catch(() => null)) as any[];
+          if (Array.isArray(arr)) {
+            const tagValues = arr.map((c) => String(c?.value || '')).filter(Boolean);
+            await hydrateBooruTagJapaneseNames(tagValues);
+            for (const c of arr) {
+              const antecedent = String(c?.antecedent || '').trim();
+              const val = String(c?.value || '').trim().toLowerCase();
+              const jpWiki = booruTagJpMap.get(val);
+              if (antecedent && /[\u3040-\u30ff\u4e00-\u9fff]/.test(antecedent)) {
+                pushUnique(antecedent);
+              } else if (jpWiki) {
+                pushUnique(jpWiki);
+              }
             }
           }
         }
