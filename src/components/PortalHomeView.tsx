@@ -8,21 +8,27 @@ import {
   Code2,
   Copy,
   ExternalLink,
+  Eye,
   Flame,
   Gamepad2,
   Globe,
   Heart,
   Image as ImageIcon,
   Play,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Sparkles,
   Terminal,
-  Tv,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
-import type { MangaSource, ProxySuggestResponse } from '../types/invidious';
+import type {
+  MangaSource,
+  SiteStatsResponse,
+  SystemVersionResponse,
+} from '../types/invidious';
 import { probeApi, toProxyImageUrl } from '../lib/api';
 import { useFavorites } from '../lib/favorites';
 import { getWatchHistory } from '../lib/watchHistory';
@@ -32,12 +38,11 @@ export type PortalDestination =
   | 'trending'
   | 'channel'
   | 'ai'
+  | 'proxy'
   | 'pixiv'
-  | 'niconico'
   | 'manga'
   | 'scratch'
   | 'games'
-  | 'proxy'
   | 'favorites'
   | 'nodes'
   | 'console';
@@ -46,7 +51,6 @@ export type PortalSearchTarget =
   | 'youtube'
   | 'proxy'
   | 'pixiv'
-  | 'niconico'
   | 'manga'
   | 'scratch';
 
@@ -55,10 +59,13 @@ interface PortalHomeViewProps {
   onQuickSearch: (platform: PortalSearchTarget, query: string) => void;
   onSelectYouTubeVideo: (videoId: string) => void;
   onOpenPixivIllust: (illustId: string) => void;
-  onSelectNiconicoVideo: (contentId: string) => void;
   onOpenManga: (id: string, source: MangaSource) => void;
-  onOpenProxyUrl: (url: string) => void;
   onOpenSettings: () => void;
+  siteStats?: SiteStatsResponse | null;
+  versionInfo?: SystemVersionResponse | null;
+  updatingSystem?: boolean;
+  systemUpdateMessage?: string | null;
+  onTriggerSystemUpdate?: () => void;
 }
 
 const DESTINATION_CARDS: {
@@ -88,11 +95,19 @@ const DESTINATION_CARDS: {
   },
   {
     id: 'ai',
-    title: 'YAJU & AI',
-    subtitle: 'Web検索統合AI・無料推論モデル・Gemini API を1つのワークスペースで切替',
+    title: '寿司AI',
+    subtitle: '図解・比較表・SVGイラスト・サイト制作までこなす高速AIワークスペース',
     accentBg: 'bg-purple-500/10 dark:bg-purple-500/15',
     accentText: 'text-purple-600 dark:text-purple-400',
     icon: Sparkles,
+  },
+  {
+    id: 'proxy',
+    title: '寿司Proxy',
+    subtitle: 'Ultraviolet + Wisp/Bare & ダイレクト中継の超高速・高互換Webブラウザ',
+    accentBg: 'bg-rose-500/10 dark:bg-rose-500/15',
+    accentText: 'text-rose-600 dark:text-rose-400',
+    icon: Globe,
   },
   {
     id: 'pixiv',
@@ -103,17 +118,9 @@ const DESTINATION_CARDS: {
     icon: ImageIcon,
   },
   {
-    id: 'niconico',
-    title: 'ニコニコ動画',
-    subtitle: '弾幕コメント・ジャンル別ランキング・完全プロキシ保護 5専用サーバー',
-    accentBg: 'bg-zinc-900/10 dark:bg-white/10',
-    accentText: 'text-[#0f0f0f] dark:text-white',
-    icon: Tv,
-  },
-  {
     id: 'manga',
     title: '漫画リーダー / 漫画Raw',
-    subtitle: '漫画Raw・モモンガッ・同人スマート・イタドウ（CDN画像プロキシ切替付）',
+    subtitle: '漫画Raw・モモンガッ・同人スマート（CDN画像プロキシ切替付）',
     accentBg: 'bg-rose-500/10 dark:bg-rose-500/15',
     accentText: 'text-rose-600 dark:text-rose-400',
     icon: BookOpen,
@@ -128,19 +135,11 @@ const DESTINATION_CARDS: {
   },
   {
     id: 'games',
-    title: 'Poki / CrazyGames ゲーム',
-    subtitle: '学校規制ゼロの内蔵ゲーム6種＋Poki / CrazyGames 検索＆プロキシ起動',
+    title: 'PeteZah ゲーム',
+    subtitle: '内蔵HTML5ゲーム6種＋PeteZah Games 大画面プレイ＆高速中継対応',
     accentBg: 'bg-emerald-500/10 dark:bg-emerald-500/15',
     accentText: 'text-emerald-600 dark:text-emerald-400',
     icon: Gamepad2,
-  },
-  {
-    id: 'proxy',
-    title: '全画面ステルス Web ブラウザ',
-    subtitle: '5専用サーバー・動画/画像抽出・DuckDuckGoもっと読み込む・全画面表示',
-    accentBg: 'bg-blue-600/10 dark:bg-blue-500/15',
-    accentText: 'text-blue-600 dark:text-blue-400',
-    icon: Globe,
   },
 ];
 
@@ -159,7 +158,7 @@ const UTILITY_CARDS: {
   {
     id: 'favorites',
     title: 'お気に入り・ブックマーク',
-    subtitle: '保存した動画・Pixiv・ニコニコ・漫画・Webサイトを整理',
+    subtitle: '保存した動画・Pixiv・漫画を整理',
     icon: Heart,
   },
   {
@@ -178,9 +177,8 @@ const UTILITY_CARDS: {
 
 const QUICK_PLATFORMS: { id: PortalSearchTarget; label: string; placeholder: string }[] = [
   { id: 'youtube', label: 'YouTube', placeholder: 'YouTube で動画やチャンネルを検索...' },
-  { id: 'proxy', label: 'Web検索', placeholder: 'DuckDuckGo で検索、または https://... URL を開く' },
+  { id: 'proxy', label: '寿司Proxy', placeholder: '開きたいURL (https://...) または検索ワードを入力...' },
   { id: 'pixiv', label: 'Pixiv', placeholder: 'Pixiv のタグ・作品名で検索 (例: 初音ミク)' },
-  { id: 'niconico', label: 'ニコニコ', placeholder: 'ニコニコ動画を検索、または sm番号 を入力' },
   { id: 'manga', label: '漫画', placeholder: '作品名・漫画Raw・サークル名・タグを検索...' },
   { id: 'scratch', label: 'Scratch', placeholder: 'Scratch の作品名・@ユーザー・studio:ID を検索...' },
 ];
@@ -190,10 +188,13 @@ export function PortalHomeView({
   onQuickSearch,
   onSelectYouTubeVideo,
   onOpenPixivIllust,
-  onSelectNiconicoVideo,
   onOpenManga,
-  onOpenProxyUrl,
   onOpenSettings,
+  siteStats,
+  versionInfo,
+  updatingSystem = false,
+  systemUpdateMessage,
+  onTriggerSystemUpdate,
 }: PortalHomeViewProps) {
   const favorites = useFavorites();
   const watchHistory = getWatchHistory();
@@ -215,9 +216,7 @@ export function PortalHomeView({
     favorites.youtubeVideos.length +
     favorites.youtubeChannels.length +
     favorites.pixivIllusts.length +
-    favorites.niconicoVideos.length +
-    favorites.mangaItems.length +
-    favorites.proxyBookmarks.length;
+    favorites.mangaItems.length;
 
   const fetchSuggestions = (term: string) => {
     if (suggestTimerRef.current) window.clearTimeout(suggestTimerRef.current);
@@ -230,9 +229,7 @@ export function PortalHomeView({
     suggestTimerRef.current = window.setTimeout(async () => {
       try {
         const endpoint = `/api/suggest?platform=${encodeURIComponent(platform)}&q=${encodeURIComponent(clean)}`;
-        const res = await probeApi<{ suggestions?: string[] } & Partial<ProxySuggestResponse>>(
-          endpoint,
-        );
+        const res = await probeApi<{ suggestions?: string[] }>(endpoint);
         const list = (res.data.suggestions || []).filter(Boolean).slice(0, 8);
         setSuggestions(list);
         setActiveSugIdx(-1);
@@ -254,9 +251,7 @@ export function PortalHomeView({
     watchHistory.length > 0 ||
     favorites.youtubeVideos.length > 0 ||
     favorites.pixivIllusts.length > 0 ||
-    favorites.niconicoVideos.length > 0 ||
-    favorites.mangaItems.length > 0 ||
-    favorites.proxyBookmarks.length > 0;
+    favorites.mangaItems.length > 0;
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-8 py-2 sm:py-5">
@@ -545,31 +540,6 @@ export function PortalHomeView({
               </button>
             ))}
 
-            {favorites.niconicoVideos.slice(0, 1).map((n) => (
-              <button
-                key={`nico-fav-${n.contentId}`}
-                type="button"
-                onClick={() => onSelectNiconicoVideo(n.contentId)}
-                className="flex items-center gap-3 rounded-xl border border-zinc-200 dark:border-[#262626] bg-white dark:bg-[#171717] p-2.5 text-left hover:border-zinc-400 dark:hover:border-[#444444] transition-colors"
-              >
-                <img
-                  src={toProxyImageUrl(n.thumbnailUrl)}
-                  alt={n.title}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  className="h-14 w-24 rounded-lg object-cover bg-black shrink-0"
-                />
-                <div className="flex flex-col min-w-0">
-                  <span className="text-[10px] font-semibold text-[#606060] dark:text-[#aaaaaa]">
-                    ニコニコ 保存済
-                  </span>
-                  <span className="text-xs font-semibold text-[#0f0f0f] dark:text-white line-clamp-2">
-                    {n.title}
-                  </span>
-                </div>
-              </button>
-            ))}
-
             {favorites.mangaItems.slice(0, 1).map((m) => (
               <button
                 key={`manga-fav-${m.id}`}
@@ -595,26 +565,6 @@ export function PortalHomeView({
               </button>
             ))}
 
-            {favorites.proxyBookmarks.slice(0, 1).map((bm) => (
-              <button
-                key={`bm-${bm.url}`}
-                type="button"
-                onClick={() => onOpenProxyUrl(bm.url)}
-                className="flex items-center gap-3 rounded-xl border border-zinc-200 dark:border-[#262626] bg-white dark:bg-[#171717] p-2.5 text-left hover:border-zinc-400 dark:hover:border-[#444444] transition-colors"
-              >
-                <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-blue-600/10 shrink-0">
-                  <Globe className="h-5 w-5 text-blue-600 dark:text-blue-400" />
-                </div>
-                <div className="flex flex-col min-w-0">
-                  <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
-                    プロキシ ブックマーク
-                  </span>
-                  <span className="text-xs font-semibold text-[#0f0f0f] dark:text-white line-clamp-2">
-                    {bm.title}
-                  </span>
-                </div>
-              </button>
-            ))}
           </div>
         </section>
       )}
@@ -627,7 +577,7 @@ export function PortalHomeView({
               このサイトの概要 · 制作者 · GitHub デプロイ方法
             </h2>
             <p className="text-xs text-[#606060] dark:text-[#9ca3af]">
-              YouTube爆速再生・Pixiv(R-18)・ニコニコ・漫画・Scratch・YAJU &amp; AI・ステルスWebプロキシを統合したマルチツールです。
+              YouTube爆速再生・寿司Proxy・Pixiv(R-18)・漫画・Scratch・PeteZahゲーム・寿司AIを統合したマルチツールです。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -635,22 +585,77 @@ export function PortalHomeView({
               href="https://github.com/yaju114514810/YouTubeServerBeta"
               target="_blank"
               rel="noopener noreferrer"
-              className="flex min-h-[40px] items-center gap-1.5 rounded-full bg-purple-600 px-4 text-xs font-bold text-white hover:bg-purple-700 shrink-0"
+              className="flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#0f0f0f] dark:bg-white px-4 text-xs font-bold text-white dark:text-[#0f0f0f] hover:opacity-90 shrink-0"
             >
               <span>YouTubeServerBeta</span>
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
-            <a
-              href="https://github.com/tadokorok06-code/sushi-tool-app"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#0f0f0f] dark:bg-white px-4 text-xs font-bold text-white dark:text-[#0f0f0f] hover:opacity-90 shrink-0"
-            >
-              <span>sushi-tool-app</span>
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
           </div>
         </div>
+
+        {/* Live Site Telemetry & Version Updater */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">総アクセス回数</span>
+              <span className="mt-0.5 block font-mono text-base font-extrabold text-[#0f0f0f] dark:text-white tabular-nums">
+                {siteStats ? `${siteStats.totalVisits.toLocaleString()} 回` : '計測中...'}
+              </span>
+            </div>
+            <Eye className="h-5 w-5 text-blue-500 shrink-0" />
+          </div>
+
+          <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">登録アカウント数</span>
+              <span className="mt-0.5 block font-mono text-base font-extrabold text-[#0f0f0f] dark:text-white tabular-nums">
+                {siteStats ? `${siteStats.registeredUsers.toLocaleString()} 件` : '計測中...'}
+              </span>
+            </div>
+            <UserCheck className="h-5 w-5 text-purple-500 shrink-0" />
+          </div>
+
+          <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 dark:bg-emerald-950/20 p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span>現在のオンライン人数</span>
+              </span>
+              <span className="mt-0.5 block font-mono text-base font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                {siteStats ? `${siteStats.activeUsers.toLocaleString()} 人` : '1 人'}
+              </span>
+            </div>
+            <Activity className="h-5 w-5 text-emerald-500 shrink-0" />
+          </div>
+
+          <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <span className="text-[11px] text-[#606060] dark:text-[#9ca3af] block">
+                バージョン ({versionInfo?.updateAvailable ? `最新 v${versionInfo.latestVersion}` : '最新'})
+              </span>
+              <span className="mt-0.5 block font-mono text-base font-extrabold text-[#0f0f0f] dark:text-white tabular-nums">
+                v{versionInfo?.version || '2.6.0'}
+              </span>
+            </div>
+            {onTriggerSystemUpdate && (
+              <button
+                type="button"
+                onClick={onTriggerSystemUpdate}
+                disabled={updatingSystem}
+                className="flex min-h-[34px] items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-[11px] font-bold text-white hover:bg-blue-700 disabled:opacity-50 shrink-0 whitespace-nowrap"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${updatingSystem ? 'animate-spin' : ''}`} />
+                <span>{updatingSystem ? '更新中...' : '最新版へ更新'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {systemUpdateMessage && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+            {systemUpdateMessage}
+          </div>
+        )}
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div className="rounded-2xl border border-zinc-200/80 dark:border-[#26262e] bg-zinc-50/70 dark:bg-[#1b1b20] p-3.5">
@@ -684,7 +689,7 @@ export function PortalHomeView({
                 type="button"
                 onClick={() => {
                   const cmd =
-                    'git clone https://github.com/tadokorok06-code/sushi-tool-app.git\ncd sushi-tool-app\nnpm install\nnpm run build\nPORT=3000 npm start';
+                    'git clone https://github.com/yaju114514810/YouTubeServerBeta.git\ncd YouTubeServerBeta\nnpm install\nnpm run build\nPORT=3000 npm start';
                   navigator.clipboard?.writeText(cmd).then(() => {
                     setCopiedDeploy(true);
                     window.setTimeout(() => setCopiedDeploy(false), 1800);
@@ -706,8 +711,8 @@ export function PortalHomeView({
               </button>
             </div>
             <pre className="overflow-x-auto rounded-xl bg-[#0f0f13] p-3 font-mono text-[11px] leading-relaxed text-zinc-200">
-{`git clone https://github.com/tadokorok06-code/sushi-tool-app.git
-cd sushi-tool-app
+{`git clone https://github.com/yaju114514810/YouTubeServerBeta.git
+cd YouTubeServerBeta
 npm install
 # 開発起動 (Port 3000): npm run dev
 # 本番ビルド＆起動:

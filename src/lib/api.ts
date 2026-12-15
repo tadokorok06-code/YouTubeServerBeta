@@ -1,6 +1,65 @@
 import type { ApiProbeResult, ImageProxyCdn, VideoResponse } from '../types/invidious';
 import { loadAppSettings } from './appSettings';
 
+function extractFirstJsonBlock(raw: string): string | null {
+  const start = raw.search(/[\[{]/);
+  if (start < 0) return null;
+  const openCh = raw[start];
+  const closeCh = openCh === '{' ? '}' : ']';
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === openCh) {
+      depth++;
+    } else if (ch === closeCh) {
+      depth--;
+      if (depth === 0) {
+        return raw.slice(start, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+export function safeParseJson<T = unknown>(rawText: string, statusHint?: number): T {
+  const trimmed = (rawText || '').trim().replace(/^\uFEFF/, '');
+  if (!trimmed) {
+    throw new Error(`Empty JSON response${statusHint ? ` (${statusHint})` : ''}`);
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    const extracted = extractFirstJsonBlock(trimmed);
+    if (extracted) {
+      try {
+        return JSON.parse(extracted) as T;
+      } catch {
+        // fall through
+      }
+    }
+    throw new Error(`Invalid JSON response${statusHint ? ` (${statusHint})` : ''}`);
+  }
+}
+
+export async function safeResponseJson<T = unknown>(res: Response): Promise<T> {
+  const text = await res.text();
+  return safeParseJson<T>(text, res.status);
+}
+
 export async function probeApi<T>(
   path: string,
   init?: RequestInit,
@@ -20,12 +79,7 @@ export async function probeApi<T>(
   const upstreamNode = res.headers.get('X-Upstream-Node') || 'kurostream-edge';
   const payloadBytes = new Blob([text]).size;
 
-  let data: T;
-  try {
-    data = JSON.parse(text) as T;
-  } catch {
-    throw new Error(`Invalid JSON response (${res.status})`);
-  }
+  const data = safeParseJson<T>(text, res.status);
 
   if (!res.ok) {
     const errMsg =
@@ -283,15 +337,11 @@ export function toProxyImageUrl(
       host.endsWith('momon-ga.com') ||
       host.endsWith('momon-ga.me') ||
       host.endsWith('ddd-smart.net') ||
-      host.endsWith('ita-do.com') ||
       host.endsWith('rawkuma.net') ||
       host.endsWith('rawkuma.com')
     ) {
       const cdnParam = cdn !== 'local' ? `&cdn=${cdn}` : '';
       return `/api/manga/image-proxy?url=${encodeURIComponent(normalized)}${cdnParam}`;
-    }
-    if (host.endsWith('nimg.jp') || host.endsWith('nicovideo.jp')) {
-      return `/api/niconico/thumbnail-proxy?url=${encodeURIComponent(normalized)}`;
     }
     if (host.endsWith('scratch.mit.edu') || host.endsWith('turbowarp.org')) {
       return `/api/scratch/asset-proxy?url=${encodeURIComponent(normalized)}`;

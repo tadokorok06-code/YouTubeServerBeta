@@ -6,7 +6,6 @@ import { probeApi } from '../lib/api';
 export type PredictiveSearchPlatform =
   | 'youtube'
   | 'pixiv'
-  | 'niconico'
   | 'manga'
   | 'scratch'
   | 'proxy';

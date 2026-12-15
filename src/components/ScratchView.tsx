@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Eye,
   FolderKanban,
+  Gamepad2,
   GitFork,
   Globe,
   Heart,
@@ -22,6 +23,7 @@ import {
   UserPlus,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import type {
   ScratchCommentItem,
@@ -39,7 +41,6 @@ import { PredictiveSearchInput } from './PredictiveSearchInput';
 
 interface ScratchViewProps {
   externalSearchQuery?: string;
-  onOpenProxyUrl?: (url: string) => void;
 }
 
 type SortMode = 'trending' | 'popular' | 'recent';
@@ -71,7 +72,6 @@ const FEATURED_SHORTCUTS = [
 
 export function ScratchView({
   externalSearchQuery = '',
-  onOpenProxyUrl,
 }: ScratchViewProps) {
   const [settings] = useAppSettings();
 
@@ -851,13 +851,14 @@ export function ScratchView({
                         setPlayerMode('proxy');
                         setEmbedNonce((n) => n + 1);
                       }}
-                      className={`min-h-[34px] rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
+                      className={`flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
                         playerMode === 'proxy'
                           ? 'bg-emerald-600 text-white'
                           : 'bg-white dark:bg-[#24242b] text-[#0f0f0f] dark:text-[#e4e4e7] border border-zinc-200 dark:border-[#32323a]'
                       }`}
                     >
-                      🛡️ 学校規制回避プロキシ
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                      <span>学校規制回避プロキシ</span>
                     </button>
                     <button
                       type="button"
@@ -865,13 +866,14 @@ export function ScratchView({
                         setPlayerMode('turbowarp');
                         setEmbedNonce((n) => n + 1);
                       }}
-                      className={`min-h-[34px] rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
+                      className={`flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
                         playerMode === 'turbowarp'
                           ? 'bg-amber-500 text-white'
                           : 'bg-white dark:bg-[#24242b] text-[#0f0f0f] dark:text-[#e4e4e7] border border-zinc-200 dark:border-[#32323a]'
                       }`}
                     >
-                      ⚡ TurboWarp 直結
+                      <Zap className="h-3.5 w-3.5 shrink-0" />
+                      <span>TurboWarp 直結</span>
                     </button>
                     <button
                       type="button"
@@ -879,13 +881,14 @@ export function ScratchView({
                         setPlayerMode('forkphorus');
                         setEmbedNonce((n) => n + 1);
                       }}
-                      className={`min-h-[34px] rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
+                      className={`flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
                         playerMode === 'forkphorus'
                           ? 'bg-blue-600 text-white'
                           : 'bg-white dark:bg-[#24242b] text-[#0f0f0f] dark:text-[#e4e4e7] border border-zinc-200 dark:border-[#32323a]'
                       }`}
                     >
-                      🎮 Forkphorus ミラー
+                      <Gamepad2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>Forkphorus ミラー</span>
                     </button>
                   </div>
                 </div>
@@ -1034,18 +1037,16 @@ export function ScratchView({
                       <p className="text-xs leading-relaxed text-[#606060] dark:text-[#9ca3af]">
                         {commentsNote || '表示できるコメントがありません。'}
                       </p>
-                      {selectedProjectId && (commentsRateLimited || onOpenProxyUrl) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const url = `https://scratch.mit.edu/projects/${selectedProjectId}/`;
-                            if (onOpenProxyUrl) onOpenProxyUrl(url);
-                          }}
+                      {selectedProjectId && commentsRateLimited && (
+                        <a
+                          href={`https://scratch.mit.edu/projects/${selectedProjectId}/`}
+                          target="_blank"
+                          rel="noopener noreferrer"
                           className="flex min-h-[40px] w-fit items-center gap-1.5 rounded-xl bg-blue-600/15 px-3.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-600/25"
                         >
                           <Globe className="h-3.5 w-3.5" />
-                          <span>ステルスブラウザで公式コメントページを開く</span>
-                        </button>
+                          <span>Scratch公式コメントページを開く</span>
+                        </a>
                       )}
                     </div>
                   ) : (

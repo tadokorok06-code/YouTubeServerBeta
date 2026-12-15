@@ -160,6 +160,35 @@ export function pickOptimalProgressiveTrack(
   return sorted[0] || formatStreams[0];
 }
 
+export function scoreAudioTrack(f: AdaptiveFormat, preferredLang = 'ja'): number {
+  let score = 0;
+  const lang = (f.audioLanguage || '').toLowerCase();
+  const trackName = (f.audioTrackName || '').toLowerCase();
+  const enc = (f.encoding || '').toLowerCase();
+  const container = (f.container || '').toLowerCase();
+  const bitrate = Number(f.bitrate) || 0;
+
+  if (f.isOriginalAudio) score += 10_000_000;
+  if (f.isDubbed || /\b(dub|dubbed|ai dub)\b/i.test(trackName)) score -= 6_000_000;
+  if (/original/i.test(trackName) || /オリジナル/.test(trackName)) score += 4_000_000;
+  if (preferredLang && lang.startsWith(preferredLang.toLowerCase())) score += 2_000_000;
+  else if (!lang && !f.isDubbed) score += 800_000;
+  if (enc.includes('mp4a') || container === 'm4a' || container === 'mp4') score += 50_000;
+  score += Math.min(bitrate, 400_000) / 10;
+  return score;
+}
+
+export function pickOptimalAudioTrack(
+  audioTracks: AdaptiveFormat[],
+  preferredLang = 'ja',
+): AdaptiveFormat | null {
+  if (audioTracks.length === 0) return null;
+  const sorted = [...audioTracks].sort(
+    (a, b) => scoreAudioTrack(b, preferredLang) - scoreAudioTrack(a, preferredLang),
+  );
+  return sorted[0] || audioTracks[0];
+}
+
 export function chooseBestEngineForProfile(
   data: VideoResponse,
   mode: OptimizationMode,
@@ -181,10 +210,10 @@ export function chooseBestEngineForProfile(
     return 'edu-classroom';
   }
 
-  // When user manually picks 1080p+ and adaptive formats exist, prefer adaptive/HLS/mux over 720p progressive
+  // When user manually picks 1080p+ and adaptive formats exist, prefer unified mux/HLS over dual sync for crackle-free audio
   if (typeof manualMaxHeight === 'number' && manualMaxHeight >= 1080) {
-    if (data.hlsProxyUrl) return 'hls';
     if (ffmpegAvailable && hasAdaptive) return 'mux';
+    if (data.hlsProxyUrl) return 'hls';
     if (hasAdaptive) return 'sync';
     if (hasProg) return 'googlevideo';
     return 'edu-classroom';
@@ -215,11 +244,11 @@ export function chooseBestEngineForProfile(
     return 'edu-classroom';
   }
 
-  // Auto environment-optimized order: Googlevideo (native HTTP 206 seekable) or HLS -> Mux -> Sync -> Edu
+  // Auto environment-optimized order: Unified Googlevideo/Mux/HLS first so audio is never split unnecessarily
   if (hasProg) return 'googlevideo';
   if (!fromBrowser && ffmpegAvailable && hasAdaptive) return 'mux';
   if (data.hlsProxyUrl) return 'hls';
-  if (hasAdaptive) return 'sync';
+  if (hasAdaptive) return ffmpegAvailable ? 'mux' : 'sync';
   if (data.clientRelayStreams?.length) return 'relay';
   return 'edu-classroom';
 }

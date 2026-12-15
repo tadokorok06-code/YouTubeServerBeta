@@ -3,8 +3,8 @@
 
 @layer base {
   :root {
-    --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
-    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-display: 'Outfit', 'Zen Kaku Gothic New', 'Noto Sans JP', system-ui, -apple-system, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', 'Zen Kaku Gothic New', 'Noto Sans JP', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
@@ -12,6 +12,7 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
     scroll-behavior: smooth;
   }
 
@@ -27,6 +28,12 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.ai-prose {
+  font-feature-settings: "palt" 1;
+  text-wrap: pretty;
+  word-break: break-word;
 }
 
 /* Custom subtle scrollbars for code/JSON panels */

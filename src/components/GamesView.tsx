@@ -4,26 +4,26 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Bomb,
   ExternalLink,
   Flag,
   Gamepad2,
   Globe,
+  Layers,
   Loader2,
+  Maximize2,
+  Minimize2,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
-  Sparkles,
   Trophy,
   X,
 } from 'lucide-react';
 import type { ArcadeGameItem, GamePlatform, GamesCatalogResponse } from '../types/invidious';
 import { probeApi } from '../lib/api';
-
-interface GamesViewProps {
-  onOpenProxyUrl?: (url: string) => void;
-}
 
 type PlatformFilter = 'all' | GamePlatform;
 
@@ -166,14 +166,14 @@ function Game2048() {
   };
 
   return (
-    <div className="flex flex-col items-center gap-4">
-      <div className="flex w-full max-w-[360px] items-center justify-between gap-2">
-        <div className="flex gap-2 font-mono text-xs">
-          <div className="rounded-xl bg-zinc-100 dark:bg-[#1e1e26] px-3 py-1.5">
+    <div className="flex flex-col items-center gap-4 w-full">
+      <div className="flex w-full max-w-[440px] items-center justify-between gap-2">
+        <div className="flex gap-2 font-mono text-xs sm:text-sm">
+          <div className="rounded-xl bg-zinc-100 dark:bg-[#1e1e26] px-3.5 py-2">
             <span className="text-[#71717a] mr-1">SCORE</span>
             <strong className="text-[#0f0f0f] dark:text-white tabular-nums">{score}</strong>
           </div>
-          <div className="rounded-xl bg-zinc-100 dark:bg-[#1e1e26] px-3 py-1.5">
+          <div className="rounded-xl bg-zinc-100 dark:bg-[#1e1e26] px-3.5 py-2">
             <span className="text-[#71717a] mr-1">BEST</span>
             <strong className="text-amber-500 tabular-nums">{best}</strong>
           </div>
@@ -184,7 +184,7 @@ function Game2048() {
             setBoard(makeInitial());
             setScore(0);
           }}
-          className="flex h-9 items-center gap-1 rounded-xl bg-zinc-900 dark:bg-white px-3 text-xs font-bold text-white dark:text-black"
+          className="flex h-10 items-center gap-1.5 rounded-xl bg-zinc-900 dark:bg-white px-4 text-xs font-bold text-white dark:text-black"
         >
           <RotateCcw className="h-3.5 w-3.5" />
           <span>やり直す</span>
@@ -206,12 +206,12 @@ function Game2048() {
           if (Math.abs(dx) > Math.abs(dy)) move(dx > 0 ? 'right' : 'left');
           else move(dy > 0 ? 'down' : 'up');
         }}
-        className="grid grid-cols-4 gap-2.5 rounded-2xl bg-zinc-300 dark:bg-[#15151c] p-3 select-none touch-none"
+        className="grid grid-cols-4 gap-3 rounded-2xl bg-zinc-300 dark:bg-[#15151c] p-3.5 select-none touch-none"
       >
         {board.flat().map((val, idx) => (
           <div
             key={idx}
-            className={`flex h-16 w-16 sm:h-[74px] sm:w-[74px] items-center justify-center rounded-xl font-mono text-xl font-extrabold transition-colors ${tileColor(val)}`}
+            className={`flex h-20 w-20 sm:h-24 sm:w-24 items-center justify-center rounded-xl font-mono text-2xl sm:text-3xl font-extrabold transition-colors ${tileColor(val)}`}
           >
             {val > 0 ? val : ''}
           </div>
@@ -371,20 +371,20 @@ function GameSnake() {
   }, [nonce]);
 
   return (
-    <div className="flex flex-col items-center gap-3">
-      <div className="flex w-full max-w-[360px] items-center justify-between font-mono text-xs">
+    <div className="flex flex-col items-center gap-4 w-full">
+      <div className="flex w-full max-w-[520px] items-center justify-between font-mono text-xs sm:text-sm">
         <div className="flex gap-2">
-          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-2.5 py-1">
+          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-3 py-1.5">
             SCORE: <strong>{score}</strong>
           </span>
-          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-2.5 py-1 text-amber-500">
+          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-3 py-1.5 text-amber-500">
             BEST: <strong>{best}</strong>
           </span>
         </div>
         <button
           type="button"
           onClick={() => setNonce((n) => n + 1)}
-          className="flex h-8 items-center gap-1 rounded-lg bg-emerald-600 px-3 font-bold text-white"
+          className="flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 font-bold text-white"
         >
           <RotateCcw className="h-3.5 w-3.5" />
           <span>リスタート</span>
@@ -392,15 +392,20 @@ function GameSnake() {
       </div>
 
       <div className="relative overflow-hidden rounded-2xl border border-zinc-700 bg-[#0b0c12]">
-        <canvas ref={canvasRef} width={360} height={360} className="block max-w-full" />
+        <canvas
+          ref={canvasRef}
+          width={360}
+          height={360}
+          className="block w-[min(62vh,520px)] h-[min(62vh,520px)] max-w-full"
+        />
         {gameOver && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/75 text-white">
-            <span className="text-xl font-extrabold">GAME OVER</span>
+            <span className="text-2xl font-extrabold">GAME OVER</span>
             <span className="font-mono text-sm">SCORE: {score}</span>
             <button
               type="button"
               onClick={() => setNonce((n) => n + 1)}
-              className="rounded-full bg-emerald-500 px-5 py-2 text-xs font-bold text-black"
+              className="rounded-full bg-emerald-500 px-6 py-2.5 text-xs font-bold text-black"
             >
               もう一度プレイ
             </button>
@@ -554,20 +559,20 @@ function GameFlappy() {
   }, [nonce]);
 
   return (
-    <div className="flex flex-col items-center gap-3">
-      <div className="flex w-full max-w-[380px] items-center justify-between font-mono text-xs">
+    <div className="flex flex-col items-center gap-4 w-full">
+      <div className="flex w-full max-w-[500px] items-center justify-between font-mono text-xs sm:text-sm">
         <div className="flex gap-2">
-          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-2.5 py-1">
+          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-3 py-1.5">
             SCORE: <strong>{score}</strong>
           </span>
-          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-2.5 py-1 text-amber-500">
+          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-3 py-1.5 text-amber-500">
             BEST: <strong>{best}</strong>
           </span>
         </div>
         <button
           type="button"
           onClick={() => setNonce((n) => n + 1)}
-          className="flex h-8 items-center gap-1 rounded-lg bg-sky-600 px-3 font-bold text-white"
+          className="flex h-9 items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 font-bold text-white"
         >
           <RotateCcw className="h-3.5 w-3.5" />
           <span>リセット</span>
@@ -580,16 +585,16 @@ function GameFlappy() {
           width={380}
           height={400}
           onPointerDown={() => flapRef.current()}
-          className="block max-w-full cursor-pointer touch-none"
+          className="block w-[min(64vh,480px)] h-auto max-w-full aspect-[380/400] cursor-pointer touch-none"
         />
         {dead && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 text-white">
-            <span className="text-xl font-extrabold">CRASH!</span>
+            <span className="text-2xl font-extrabold">CRASH!</span>
             <span className="font-mono text-sm">SCORE: {score}</span>
             <button
               type="button"
               onClick={() => setNonce((n) => n + 1)}
-              className="rounded-full bg-amber-400 px-5 py-2 text-xs font-bold text-black"
+              className="rounded-full bg-amber-400 px-6 py-2.5 text-xs font-bold text-black"
             >
               リトライ
             </button>
@@ -713,20 +718,20 @@ function GameBreaker() {
   }, [nonce]);
 
   return (
-    <div className="flex flex-col items-center gap-3">
-      <div className="flex w-full max-w-[420px] items-center justify-between font-mono text-xs">
+    <div className="flex flex-col items-center gap-4 w-full">
+      <div className="flex w-full max-w-[680px] items-center justify-between font-mono text-xs sm:text-sm">
         <div className="flex gap-2">
-          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-2.5 py-1">
+          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-3 py-1.5">
             SCORE: <strong>{score}</strong>
           </span>
-          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-2.5 py-1 text-amber-500">
+          <span className="rounded-lg bg-zinc-100 dark:bg-[#1e1e26] px-3 py-1.5 text-amber-500">
             BEST: <strong>{best}</strong>
           </span>
         </div>
         <button
           type="button"
           onClick={() => setNonce((n) => n + 1)}
-          className="flex h-8 items-center gap-1 rounded-lg bg-blue-600 px-3 font-bold text-white"
+          className="flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 font-bold text-white"
         >
           <RotateCcw className="h-3.5 w-3.5" />
           <span>リセット</span>
@@ -734,16 +739,21 @@ function GameBreaker() {
       </div>
 
       <div className="relative overflow-hidden rounded-2xl border border-zinc-700">
-        <canvas ref={canvasRef} width={420} height={360} className="block max-w-full touch-none" />
+        <canvas
+          ref={canvasRef}
+          width={420}
+          height={360}
+          className="block w-[min(82vw,680px)] max-h-[68vh] h-auto aspect-[420/360] touch-none"
+        />
         {status !== 'playing' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/75 text-white">
-            <span className="text-xl font-extrabold">
+            <span className="text-2xl font-extrabold">
               {status === 'won' ? 'STAGE CLEAR!' : 'GAME OVER'}
             </span>
             <button
               type="button"
               onClick={() => setNonce((n) => n + 1)}
-              className="rounded-full bg-blue-600 px-5 py-2 text-xs font-bold text-white"
+              className="rounded-full bg-blue-600 px-6 py-2.5 text-xs font-bold text-white"
             >
               もう一度プレイ
             </button>
@@ -836,12 +846,12 @@ function GameMinesweeper() {
   };
 
   return (
-    <div className="flex flex-col items-center gap-3">
-      <div className="flex w-full max-w-[360px] items-center justify-between text-xs">
+    <div className="flex flex-col items-center gap-4 w-full">
+      <div className="flex w-full max-w-[480px] items-center justify-between text-xs sm:text-sm">
         <button
           type="button"
           onClick={() => setFlagMode((f) => !f)}
-          className={`flex h-9 items-center gap-1.5 rounded-xl px-3 font-semibold border ${
+          className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 font-semibold border ${
             flagMode
               ? 'border-amber-500 bg-amber-500 text-black'
               : 'border-zinc-200 dark:border-[#32323c] bg-white dark:bg-[#1c1c22]'
@@ -852,7 +862,7 @@ function GameMinesweeper() {
         </button>
 
         <span className="font-bold">
-          {state === 'won' ? '🎉 クリア！' : state === 'lost' ? '💥 地雷!' : '💣 残り10個'}
+          {state === 'won' ? 'クリア！' : state === 'lost' ? '地雷ヒット' : '残り地雷 10個'}
         </span>
 
         <button
@@ -861,14 +871,14 @@ function GameMinesweeper() {
             setGrid(createGrid());
             setState('playing');
           }}
-          className="flex h-9 items-center gap-1 rounded-xl bg-zinc-900 dark:bg-white px-3 font-bold text-white dark:text-black"
+          className="flex h-10 items-center gap-1.5 rounded-xl bg-zinc-900 dark:bg-white px-4 font-bold text-white dark:text-black"
         >
           <RotateCcw className="h-3.5 w-3.5" />
           <span>新規</span>
         </button>
       </div>
 
-      <div className="grid grid-cols-9 gap-1 rounded-2xl bg-zinc-200 dark:bg-[#17171f] p-2.5">
+      <div className="grid grid-cols-9 gap-1.5 rounded-2xl bg-zinc-200 dark:bg-[#17171f] p-3">
         {grid.map((row, rIdx) =>
           row.map((cell, cIdx) => (
             <button
@@ -884,7 +894,7 @@ function GameMinesweeper() {
                   return copy;
                 });
               }}
-              className={`flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-md font-mono text-xs font-bold ${
+              className={`flex h-9 w-9 sm:h-12 sm:w-12 items-center justify-center rounded-lg font-mono text-sm sm:text-base font-bold ${
                 cell.open
                   ? cell.mine
                     ? 'bg-red-600 text-white'
@@ -892,15 +902,19 @@ function GameMinesweeper() {
                   : 'bg-zinc-400/80 dark:bg-[#32323f] hover:opacity-90'
               }`}
             >
-              {cell.open
-                ? cell.mine
-                  ? '💣'
-                  : cell.adj > 0
-                    ? cell.adj
-                    : ''
-                : cell.flag
-                  ? '🚩'
-                  : ''}
+              {cell.open ? (
+                cell.mine ? (
+                  <Bomb className="h-5 w-5" />
+                ) : cell.adj > 0 ? (
+                  cell.adj
+                ) : (
+                  ''
+                )
+              ) : cell.flag ? (
+                <Flag className="h-4 w-4 text-amber-500" />
+              ) : (
+                ''
+              )}
             </button>
           )),
         )}
@@ -1001,26 +1015,32 @@ function GameOthello() {
   const whiteCount = board.flat().filter((v) => v === 2).length;
 
   return (
-    <div className="flex flex-col items-center gap-3">
-      <div className="flex w-full max-w-[360px] items-center justify-between text-xs font-mono">
-        <span>⚫ あなた: <strong>{blackCount}</strong></span>
+    <div className="flex flex-col items-center gap-4 w-full">
+      <div className="flex w-full max-w-[460px] items-center justify-between text-xs sm:text-sm font-mono">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-3.5 w-3.5 rounded-full bg-zinc-950 border border-zinc-400 shrink-0" />
+          <span>あなた: <strong>{blackCount}</strong></span>
+        </span>
         <span className="font-sans font-bold text-emerald-500">
           {turn === 1 ? 'あなたの番' : 'CPU思考中...'}
         </span>
-        <span>⚪ CPU: <strong>{whiteCount}</strong></span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-3.5 w-3.5 rounded-full bg-white border border-zinc-400 shrink-0" />
+          <span>CPU: <strong>{whiteCount}</strong></span>
+        </span>
         <button
           type="button"
           onClick={() => {
             setBoard(makeInit());
             setTurn(1);
           }}
-          className="rounded-lg bg-zinc-900 dark:bg-white px-2.5 py-1 font-sans font-bold text-white dark:text-black"
+          className="rounded-lg bg-zinc-900 dark:bg-white px-3.5 py-1.5 font-sans font-bold text-white dark:text-black"
         >
           新規
         </button>
       </div>
 
-      <div className="grid grid-cols-8 gap-1 rounded-2xl bg-emerald-800 p-2.5 shadow-inner">
+      <div className="grid grid-cols-8 gap-1.5 rounded-2xl bg-emerald-800 p-3 shadow-inner">
         {board.map((row, r) =>
           row.map((cell, c) => {
             const canPlay = turn === 1 && getFlips(board, r, c, 1).length > 0;
@@ -1029,12 +1049,12 @@ function GameOthello() {
                 key={`${r}-${c}`}
                 type="button"
                 onClick={() => handlePlace(r, c)}
-                className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded bg-emerald-700 hover:bg-emerald-600/90"
+                className="flex h-10 w-10 sm:h-13 sm:w-13 items-center justify-center rounded-md bg-emerald-700 hover:bg-emerald-600/90"
               >
-                {cell === 1 && <span className="h-7 w-7 rounded-full bg-zinc-950 shadow-md" />}
-                {cell === 2 && <span className="h-7 w-7 rounded-full bg-white shadow-md" />}
+                {cell === 1 && <span className="h-8 w-8 sm:h-10 sm:w-10 rounded-full bg-zinc-950 shadow-md" />}
+                {cell === 2 && <span className="h-8 w-8 sm:h-10 sm:w-10 rounded-full bg-white shadow-md" />}
                 {cell === 0 && canPlay && (
-                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-300/60" />
+                  <span className="h-3 w-3 rounded-full bg-emerald-300/65" />
                 )}
               </button>
             );
@@ -1046,57 +1066,147 @@ function GameOthello() {
 }
 
 // ============================================================================
-// Main GamesView Hub (Built-in + Poki + CrazyGames)
+// Main GamesView Hub (Built-in HTML5 + PeteZah Games)
 // ============================================================================
-export function GamesView({ onOpenProxyUrl }: GamesViewProps) {
+const GAME_CATEGORIES = [
+  'すべて',
+  'アクション',
+  'アーケード',
+  'パズル',
+  'レーシング',
+  'スポーツ',
+  'マルチ対戦',
+  'シューティング',
+  'ストラテジー',
+] as const;
+
+export function GamesView() {
   const [platform, setPlatform] = useState<PlatformFilter>('all');
+  const [category, setCategory] = useState<string>('すべて');
   const [searchInput, setSearchInput] = useState('');
   const [games, setGames] = useState<ArcadeGameItem[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [activeGame, setActiveGame] = useState<ArcadeGameItem | null>(null);
   const [launchMode, setLaunchMode] = useState<'proxy' | 'embed'>('proxy');
   const [iframeNonce, setIframeNonce] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const stageRef = useRef<HTMLDivElement | null>(null);
 
-  const loadCatalog = async (targetPlatform: PlatformFilter, q = '') => {
-    setLoading(true);
-    try {
-      const endpoint = q.trim()
-        ? `/api/games/search?platform=${encodeURIComponent(targetPlatform)}&q=${encodeURIComponent(q.trim())}`
-        : `/api/games/catalog?platform=${encodeURIComponent(targetPlatform)}`;
-      const res = await probeApi<GamesCatalogResponse>(endpoint);
-      setGames(res.data.items || []);
-    } catch {
-      setGames([]);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const loadCatalog = useCallback(
+    async (
+      targetPlatform: PlatformFilter,
+      q = '',
+      targetCategory = 'すべて',
+      offset = 0,
+      append = false,
+    ) => {
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoading(true);
+      }
+      try {
+        const cleanQ = q.trim();
+        let endpoint = '';
+        if (cleanQ) {
+          endpoint = `/api/games/search?platform=${encodeURIComponent(targetPlatform)}&q=${encodeURIComponent(cleanQ)}&limit=48&offset=${offset}`;
+        } else {
+          const catParam =
+            targetCategory && targetCategory !== 'すべて'
+              ? `&category=${encodeURIComponent(targetCategory)}`
+              : '';
+          endpoint = `/api/games/catalog?platform=${encodeURIComponent(targetPlatform)}${catParam}&limit=48&offset=${offset}`;
+        }
+        const res = await probeApi<GamesCatalogResponse>(endpoint);
+        let items = res.data.items || [];
+        if (cleanQ && targetCategory && targetCategory !== 'すべて') {
+          items = items.filter(
+            (g) =>
+              g.category === targetCategory ||
+              g.tags.some((t) => t.toLowerCase() === targetCategory.toLowerCase()),
+          );
+        }
+        setGames((prev) =>
+          append
+            ? [...prev, ...items.filter((it) => !prev.some((p) => p.id === it.id))]
+            : items,
+        );
+        setTotalCount(res.data.totalCount ?? res.data.total ?? items.length);
+        setHasMore(Boolean(res.data.hasMore));
+      } catch {
+        if (!append) {
+          setGames([]);
+          setTotalCount(0);
+          setHasMore(false);
+        }
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
-    void loadCatalog(platform, searchInput);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [platform]);
+    const timer = window.setTimeout(() => {
+      void loadCatalog(platform, searchInput, category, 0, false);
+    }, searchInput.trim() ? 220 : 0);
+    return () => window.clearTimeout(timer);
+  }, [platform, category, searchInput, loadCatalog]);
 
   const handleOpenGame = (item: ArcadeGameItem) => {
     setActiveGame(item);
-    setLaunchMode(item.embedUrl ? 'embed' : 'proxy');
+    setLaunchMode('proxy');
     setIframeNonce((n) => n + 1);
+  };
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && activeGame && !document.fullscreenElement) {
+        setActiveGame(null);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [activeGame]);
+
+  const handleToggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    } else {
+      stageRef.current?.requestFullscreen?.().catch(() => {});
+    }
   };
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Header Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200 dark:border-[#27272e] bg-white dark:bg-[#151519] p-4 sm:p-5">
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-blue-600 text-white shrink-0">
-            <Gamepad2 className="h-6 w-6" />
+      {/* Header & Live Search */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-zinc-200 dark:border-[#27272e] bg-white dark:bg-[#151519] p-4 sm:p-5">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 shrink-0">
+            <Gamepad2 className="h-5 w-5" />
           </div>
-          <div>
-            <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#0f0f0f] dark:text-white">
-              アーケードゲーム Hub (Poki / CrazyGames / 内蔵ゲーム)
-            </h1>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5">
+              <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#0f0f0f] dark:text-white truncate">
+                PeteZah Games &amp; 内蔵アーケード
+              </h1>
+              <span className="font-mono text-xs text-[#71717a] tabular-nums shrink-0">
+                {totalCount > 0 ? `${totalCount} タイトル` : ''}
+              </span>
+            </div>
             <p className="text-xs text-[#606060] dark:text-[#9ca3af]">
-              学校規制でも100%遊べる内蔵ゲーム6種＋Poki・CrazyGames人気タイトルをプロキシ保護＆検索対応で収録。
+              学校規制を回避する高速ステルス中継で動く PeteZah Games と、完全オフライン動作の内蔵HTML5ゲーム6種を収録。
             </p>
           </div>
         </div>
@@ -1104,9 +1214,9 @@ export function GamesView({ onOpenProxyUrl }: GamesViewProps) {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void loadCatalog(platform, searchInput);
+            void loadCatalog(platform, searchInput, category, 0, false);
           }}
-          className="flex w-full sm:w-auto min-w-[260px] gap-2"
+          className="flex w-full sm:w-auto min-w-[270px] gap-2"
         >
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#71717a]" />
@@ -1114,248 +1224,352 @@ export function GamesView({ onOpenProxyUrl }: GamesViewProps) {
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Poki / CrazyGames ゲーム検索..."
-              className="h-10 w-full rounded-xl border border-zinc-200 dark:border-[#2e2e36] bg-zinc-50 dark:bg-[#0f0f13] pl-9 pr-3 text-xs text-[#0f0f0f] dark:text-white focus:border-blue-500 focus:outline-none"
+              placeholder="PeteZah ゲームを検索..."
+              className="h-10 w-full rounded-xl border border-zinc-200 dark:border-[#2e2e36] bg-zinc-50 dark:bg-[#0f0f13] pl-9 pr-8 text-xs text-[#0f0f0f] dark:text-white focus:border-blue-500 focus:outline-none"
             />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => setSearchInput('')}
+                aria-label="検索をクリア"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#71717a] hover:text-[#0f0f0f] dark:hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
           <button
             type="submit"
-            className="h-10 rounded-xl bg-blue-600 px-4 text-xs font-bold text-white hover:bg-blue-700 whitespace-nowrap"
+            className="h-10 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap shrink-0"
           >
             検索
           </button>
         </form>
       </div>
 
-      {/* Platform Filter Tabs */}
-      <div className="flex flex-wrap items-center gap-2">
-        {(
-          [
-            { id: 'all', label: 'すべて表示' },
-            { id: 'builtin', label: '⚡ 即プレイ内蔵 (学校規制ゼロ)' },
-            { id: 'poki', label: '🎮 Poki ゲーム' },
-            { id: 'crazygames', label: '🕹️ CrazyGames' },
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setPlatform(tab.id)}
-            className={`min-h-[38px] rounded-full px-4 text-xs font-bold transition-colors whitespace-nowrap ${
-              platform === tab.id
-                ? 'bg-[#0f0f0f] dark:bg-white text-white dark:text-[#0f0f0f]'
-                : 'border border-zinc-200 dark:border-[#2b2b33] bg-white dark:bg-[#17171c] text-[#52525b] dark:text-[#d4d4d8] hover:bg-zinc-100 dark:hover:bg-[#222229]'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+      {/* Platform Tabs & Category Filter Strip */}
+      <div className="flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center rounded-xl border border-zinc-200 dark:border-[#2b2b33] bg-zinc-100 dark:bg-[#17171c] p-1 gap-1">
+            {(
+              [
+                { id: 'all', label: 'すべて表示', icon: Layers },
+                { id: 'petezah', label: 'PeteZah Games', icon: Globe },
+                { id: 'builtin', label: '即プレイ内蔵 (6種)', icon: Gamepad2 },
+              ] as const
+            ).map((tab) => {
+              const TabIcon = tab.icon;
+              const active = platform === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setPlatform(tab.id)}
+                  className={`flex min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-white dark:bg-[#26262f] text-[#0f0f0f] dark:text-white shadow-xs'
+                      : 'text-[#52525b] dark:text-[#a1a1aa] hover:text-[#0f0f0f] dark:hover:text-white'
+                  }`}
+                >
+                  <TabIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          {GAME_CATEGORIES.map((cat) => {
+            const active = category === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategory(cat)}
+                className={`min-h-[34px] rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-[#0f0f0f] dark:bg-white text-white dark:text-[#0f0f0f]'
+                    : 'border border-zinc-200 dark:border-[#282830] bg-white dark:bg-[#15151a] text-[#52525b] dark:text-[#a1a1aa] hover:bg-zinc-100 dark:hover:bg-[#202028]'
+                }`}
+              >
+                {cat}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Active Game Play Stage */}
+      {/* Active Game Play Full-Viewport Theater Overlay */}
       {activeGame && (
-        <section className="rounded-2xl border border-zinc-200 dark:border-[#2a2a34] bg-white dark:bg-[#141418] p-4 sm:p-5 shadow-lg flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 dark:border-[#25252d] pb-3">
-            <div className="flex items-center gap-2.5">
-              <Trophy className="h-5 w-5 text-amber-500 shrink-0" />
-              <div>
-                <h2 className="text-base font-extrabold text-[#0f0f0f] dark:text-white">
-                  {activeGame.title}
-                </h2>
-                <span className="text-[11px] text-[#71717a]">
-                  {activeGame.platform === 'builtin'
-                    ? '内蔵 HTML5 エンジン (完全オフライン/規制回避)'
-                    : activeGame.platform === 'poki'
-                      ? 'Poki プロキシ起動'
-                      : 'CrazyGames'}
-                </span>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-xs p-2 sm:p-4"
+          onClick={() => {
+            if (!document.fullscreenElement) setActiveGame(null);
+          }}
+        >
+          <section
+            ref={stageRef}
+            onClick={(e) => e.stopPropagation()}
+            className="w-[96vw] max-w-[1440px] h-[92vh] rounded-2xl border border-zinc-200 dark:border-[#2a2a34] bg-white dark:bg-[#141418] p-3 sm:p-4 flex flex-col gap-3 shadow-2xl overflow-hidden"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 dark:border-[#25252d] pb-2.5 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Trophy className="h-5 w-5 text-amber-500 shrink-0" />
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-[#0f0f0f] dark:text-white truncate">
+                    {activeGame.title}
+                  </h2>
+                  <span className="text-xs text-[#71717a]">
+                    {activeGame.platform === 'builtin'
+                      ? '内蔵 HTML5 エンジン · 完全オフライン対応'
+                      : `PeteZah Games · ${activeGame.category}`}
+                  </span>
+                </div>
               </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              {activeGame.platform !== 'builtin' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLaunchMode('proxy');
-                      setIframeNonce((n) => n + 1);
-                    }}
-                    className={`flex h-8 items-center gap-1 rounded-lg px-2.5 font-semibold ${
-                      launchMode === 'proxy'
-                        ? 'bg-emerald-600 text-white'
-                        : 'border border-zinc-200 dark:border-[#2e2e36]'
-                    }`}
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    <span>プロキシ中継</span>
-                  </button>
-
-                  {activeGame.embedUrl && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {activeGame.platform !== 'builtin' && (
+                  <>
                     <button
                       type="button"
                       onClick={() => {
-                        setLaunchMode('embed');
+                        setLaunchMode('proxy');
                         setIframeNonce((n) => n + 1);
                       }}
-                      className={`flex h-8 items-center gap-1 rounded-lg px-2.5 font-semibold ${
-                        launchMode === 'embed'
-                          ? 'bg-purple-600 text-white'
-                          : 'border border-zinc-200 dark:border-[#2e2e36]'
+                      className={`flex h-9 items-center gap-1.5 rounded-lg px-3 font-semibold whitespace-nowrap shrink-0 ${
+                        launchMode === 'proxy'
+                          ? 'bg-emerald-600 text-white'
+                          : 'border border-zinc-200 dark:border-[#2e2e36] text-[#52525b] dark:text-[#d4d4d8]'
                       }`}
                     >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>公式Embed</span>
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>高速中継</span>
                     </button>
-                  )}
 
-                  {onOpenProxyUrl && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenProxyUrl(activeGame.playUrl)}
-                      className="flex h-8 items-center gap-1 rounded-lg bg-blue-600 px-2.5 font-semibold text-white hover:bg-blue-700"
+                    {activeGame.embedUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLaunchMode('embed');
+                          setIframeNonce((n) => n + 1);
+                        }}
+                        className={`flex h-9 items-center gap-1.5 rounded-lg px-3 font-semibold whitespace-nowrap shrink-0 ${
+                          launchMode === 'embed'
+                            ? 'bg-blue-600 text-white'
+                            : 'border border-zinc-200 dark:border-[#2e2e36] text-[#52525b] dark:text-[#d4d4d8]'
+                        }`}
+                      >
+                        <Globe className="h-3.5 w-3.5" />
+                        <span>直接ソース</span>
+                      </button>
+                    )}
+
+                    <a
+                      href={activeGame.playUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-[#2e2e36] px-3 font-semibold text-[#52525b] dark:text-[#d4d4d8] hover:bg-zinc-100 dark:hover:bg-[#22222a] whitespace-nowrap shrink-0"
                     >
-                      <Globe className="h-3.5 w-3.5" />
-                      <span>全画面プロキシで開く</span>
-                    </button>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>元ページ</span>
+                    </a>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleToggleFullscreen}
+                  title={isFullscreen ? '全画面を解除' : '全画面表示'}
+                  className="flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-white px-3 font-semibold text-white dark:text-zinc-900 hover:opacity-90 whitespace-nowrap shrink-0"
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <Maximize2 className="h-3.5 w-3.5" />
                   )}
+                  <span>{isFullscreen ? '解除' : '全画面'}</span>
+                </button>
 
-                  <a
-                    href={activeGame.playUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex h-8 items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#2e2e36] px-2.5 font-semibold"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>元サイト</span>
-                  </a>
-                </>
-              )}
+                <button
+                  type="button"
+                  onClick={() => setIframeNonce((n) => n + 1)}
+                  title="再読み込み"
+                  aria-label="再読み込み"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 dark:border-[#2e2e36] hover:bg-zinc-100 dark:hover:bg-[#22222a]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setIframeNonce((n) => n + 1)}
-                title="再読み込み"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 dark:border-[#2e2e36]"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveGame(null)}
-                aria-label="閉じる"
-                className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-100 dark:bg-[#23232b] hover:bg-red-500/20 hover:text-red-500"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          {activeGame.platform === 'builtin' ? (
-            <div className="py-2 flex justify-center">
-              {activeGame.builtinId === '2048' && <Game2048 />}
-              {activeGame.builtinId === 'snake' && <GameSnake />}
-              {activeGame.builtinId === 'flappy' && <GameFlappy />}
-              {activeGame.builtinId === 'breaker' && <GameBreaker />}
-              {activeGame.builtinId === 'minesweeper' && <GameMinesweeper />}
-              {activeGame.builtinId === 'othello' && <GameOthello />}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2">
-              <div className="aspect-video w-full overflow-hidden rounded-xl border border-zinc-200 dark:border-[#2a2a32] bg-black">
-                <iframe
-                  key={`${activeGame.id}-${launchMode}-${iframeNonce}`}
-                  src={
-                    launchMode === 'embed' && activeGame.embedUrl
-                      ? activeGame.embedUrl
-                      : activeGame.proxyPlayUrl
-                  }
-                  title={activeGame.title}
-                  allow="autoplay; fullscreen; gamepad; pointer-lock"
-                  allowFullScreen
-                  className="h-full w-full border-0"
-                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (document.fullscreenElement) {
+                      document.exitFullscreen?.().catch(() => {});
+                    }
+                    setActiveGame(null);
+                  }}
+                  aria-label="閉じる"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-100 dark:bg-[#23232b] hover:bg-red-500/15 hover:text-red-500"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <p className="text-[11px] text-[#71717a]">
-                画面が読み込まれない場合は上の「プロキシ中継」/「公式Embed」切替、または「全画面プロキシで開く」をお試しください。
-              </p>
             </div>
-          )}
-        </section>
+
+            {activeGame.platform === 'builtin' ? (
+              <div className="flex-1 min-h-0 overflow-y-auto kuro-scroll py-2 flex items-center justify-center">
+                {activeGame.builtinId === '2048' && <Game2048 />}
+                {activeGame.builtinId === 'snake' && <GameSnake />}
+                {activeGame.builtinId === 'flappy' && <GameFlappy />}
+                {activeGame.builtinId === 'breaker' && <GameBreaker />}
+                {activeGame.builtinId === 'minesweeper' && <GameMinesweeper />}
+                {activeGame.builtinId === 'othello' && <GameOthello />}
+              </div>
+            ) : (
+              <div className="flex-1 min-h-0 flex flex-col gap-2">
+                <div className="flex-1 min-h-0 w-full overflow-hidden rounded-xl border border-zinc-200 dark:border-[#2a2a32] bg-black">
+                  <iframe
+                    key={`${activeGame.id}-${launchMode}-${iframeNonce}`}
+                    src={
+                      launchMode === 'embed' && activeGame.embedUrl
+                        ? activeGame.embedUrl
+                        : activeGame.proxyPlayUrl
+                    }
+                    title={activeGame.title}
+                    sandbox="allow-forms allow-scripts allow-same-origin allow-popups allow-pointer-lock allow-modals"
+                    allow="autoplay; fullscreen; gamepad; pointer-lock"
+                    allowFullScreen
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full border-0"
+                  />
+                </div>
+                <p className="text-xs text-[#71717a] shrink-0">
+                  読み込みに時間がかかる場合や操作できない場合は「高速中継」/「直接ソース」の切替、または「全画面」をご利用ください。
+                </p>
+              </div>
+            )}
+          </section>
+        </div>
       )}
 
       {/* Games Catalog Grid */}
       {loading ? (
-        <div className="flex h-52 items-center justify-center">
-          <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {Array.from({ length: 8 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="flex flex-col overflow-hidden rounded-2xl border border-zinc-200 dark:border-[#26262e] bg-white dark:bg-[#16161b]"
+            >
+              <div className="aspect-[16/10] w-full bg-zinc-200 dark:bg-[#23232b] animate-pulse" />
+              <div className="p-3.5 flex flex-col gap-2">
+                <div className="h-4 w-2/3 rounded bg-zinc-200 dark:bg-[#23232b] animate-pulse" />
+                <div className="h-3 w-full rounded bg-zinc-100 dark:bg-[#1e1e24] animate-pulse" />
+              </div>
+            </div>
+          ))}
         </div>
       ) : games.length === 0 ? (
-        <div className="rounded-2xl bg-zinc-100 dark:bg-[#17171c] py-14 text-center text-sm text-[#606060] dark:text-[#aaaaaa]">
-          該当するゲームが見つかりませんでした。キーワードを変えてお試しください。
+        <div className="rounded-2xl border border-zinc-200 dark:border-[#26262e] bg-zinc-50 dark:bg-[#15151a] py-14 text-center flex flex-col items-center gap-3">
+          <p className="text-sm text-[#606060] dark:text-[#aaaaaa]">
+            該当するゲームが見つかりませんでした。検索ワードやカテゴリを変更してください。
+          </p>
+          {(searchInput || category !== 'すべて' || platform !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchInput('');
+                setCategory('すべて');
+                setPlatform('all');
+              }}
+              className="rounded-xl border border-zinc-300 dark:border-[#32323c] bg-white dark:bg-[#1d1d24] px-4 py-2 text-xs font-semibold text-[#0f0f0f] dark:text-white hover:bg-zinc-100 dark:hover:bg-[#272730]"
+            >
+              フィルタをリセット
+            </button>
+          )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {games.map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              onClick={() => handleOpenGame(g)}
-              className="group flex flex-col overflow-hidden rounded-2xl border border-zinc-200 dark:border-[#26262e] bg-white dark:bg-[#16161b] text-left hover:border-blue-500/60 transition-all shadow-xs"
-            >
-              <div className="relative aspect-[16/10] w-full overflow-hidden bg-gradient-to-br from-zinc-800 to-zinc-950 flex items-center justify-center">
-                {g.thumbnailUrl ? (
-                  <img
-                    src={g.thumbnailUrl}
-                    alt={g.title}
-                    loading="lazy"
-                    className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-200"
-                  />
-                ) : (
-                  <div className="flex flex-col items-center gap-1.5 text-white/90">
-                    <Gamepad2 className="h-9 w-9 text-emerald-400" />
-                    <span className="font-mono text-xs font-bold uppercase">{g.builtinId || g.platform}</span>
-                  </div>
-                )}
-
-                <span
-                  className={`absolute left-2.5 top-2.5 rounded-md px-2 py-0.5 text-[10px] font-extrabold text-white ${
-                    g.platform === 'builtin'
-                      ? 'bg-emerald-600'
-                      : g.platform === 'poki'
-                        ? 'bg-sky-500'
-                        : 'bg-purple-600'
-                  }`}
+        <div className="flex flex-col gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {games.map((g) => {
+              const fallbackSvg = `/api/games/cover/${encodeURIComponent(g.id)}.svg?title=${encodeURIComponent(g.title)}&cat=${encodeURIComponent(g.category)}`;
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => handleOpenGame(g)}
+                  className="group flex flex-col overflow-hidden rounded-2xl border border-zinc-200 dark:border-[#26262e] bg-white dark:bg-[#16161b] text-left hover:border-blue-500/60 transition-colors"
                 >
-                  {g.platform === 'builtin'
-                    ? '即プレイ内蔵'
-                    : g.platform === 'poki'
-                      ? 'Poki'
-                      : 'CrazyGames'}
+                  <div className="relative aspect-[16/10] w-full overflow-hidden bg-zinc-900 flex items-center justify-center">
+                    <img
+                      src={g.thumbnailUrl || fallbackSvg}
+                      alt={g.title}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        if (!e.currentTarget.src.includes('/api/games/cover/')) {
+                          e.currentTarget.src = fallbackSvg;
+                        }
+                      }}
+                      className="h-full w-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                    />
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/60 to-transparent" />
+                    <div className="absolute right-2.5 bottom-2.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/75 text-white group-hover:bg-blue-600 transition-colors">
+                      <Play className="h-4 w-4 fill-current" />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-1 flex-col gap-1 p-3.5">
+                    <h3 className="text-sm font-bold text-[#0f0f0f] dark:text-white truncate">
+                      {g.title}
+                    </h3>
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#71717a] truncate">
+                      <span
+                        className={
+                          g.platform === 'builtin'
+                            ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                            : 'font-semibold text-blue-600 dark:text-blue-400'
+                        }
+                      >
+                        {g.platform === 'builtin' ? '即プレイ内蔵' : 'PeteZah'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate">{g.category}</span>
+                    </div>
+                    <p className="text-xs text-[#606060] dark:text-[#9ca3af] line-clamp-2 leading-relaxed mt-0.5">
+                      {g.description}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {hasMore && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => void loadCatalog(platform, searchInput, category, games.length, true)}
+                className="flex min-h-[42px] items-center gap-2 rounded-xl border border-zinc-200 dark:border-[#2e2e36] bg-white dark:bg-[#191920] px-6 text-xs font-semibold text-[#0f0f0f] dark:text-white hover:bg-zinc-100 dark:hover:bg-[#23232c] disabled:opacity-50"
+              >
+                {loadingMore ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Plus className="h-4 w-4" />
+                )}
+                <span>
+                  {loadingMore
+                    ? 'さらに読み込み中...'
+                    : `もっと読み込む (${games.length} / ${totalCount})`}
                 </span>
-
-                <div className="absolute right-2.5 bottom-2.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/75 text-white opacity-90 group-hover:bg-blue-600 transition-colors">
-                  <Play className="h-4 w-4 fill-current" />
-                </div>
-              </div>
-
-              <div className="flex flex-1 flex-col gap-1.5 p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-[#0f0f0f] dark:text-white truncate">
-                    {g.title}
-                  </h3>
-                  <span className="text-[10px] font-medium text-[#71717a] shrink-0">
-                    {g.category}
-                  </span>
-                </div>
-                <p className="text-xs text-[#606060] dark:text-[#9ca3af] line-clamp-2 leading-relaxed">
-                  {g.description}
-                </p>
-              </div>
-            </button>
-          ))}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
   );
 }
+

@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "0.0.0",
+  "version": "2.6.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -13,7 +13,12 @@
   },
   "dependencies": {
     "@google/genai": "^3.4.0",
+    "@mercuryworkshop/bare-as-module3": "^2.2.5",
+    "@mercuryworkshop/bare-mux": "^2.1.9",
+    "@mercuryworkshop/epoxy-transport": "^3.0.2",
     "@tailwindcss/vite": "^4.3.3",
+    "@titaniumnetwork-dev/ultraviolet": "^3.2.10",
+    "@tomphttp/bare-server-node": "^2.0.6",
     "@types/compression": "^1.8.1",
     "@types/cors": "^2.8.19",
     "@types/jsdom": "^30.0.0",
@@ -32,6 +37,7 @@
     "react-dom": "^19.0.1",
     "undici": "^8.12.4",
     "vite": "^8.3.0",
+    "wisp-server-node": "^1.1.8",
     "youtubei.js": "^18.3.0"
   },
   "devDependencies": {

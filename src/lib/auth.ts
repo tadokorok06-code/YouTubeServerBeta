@@ -1,4 +1,5 @@
 import type { AuthSessionResponse, AuthUser } from '../types/invidious';
+import { safeResponseJson } from './api';
 
 const AUTH_EVENT = 'sushitube:auth-updated';
 
@@ -12,7 +13,7 @@ export async function fetchCurrentUser(): Promise<AuthUser | null> {
   try {
     const res = await fetch('/api/auth/me', { credentials: 'include' });
     if (!res.ok) return null;
-    const data = (await res.json()) as AuthSessionResponse;
+    const data = await safeResponseJson<AuthSessionResponse>(res);
     const user = data.ok ? data.user : null;
     emitAuthUpdate(user);
     return user;
@@ -28,7 +29,7 @@ export async function registerUser(username: string, password: string): Promise<
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: username.trim(), password }),
   });
-  const data = (await res.json()) as AuthSessionResponse;
+  const data = await safeResponseJson<AuthSessionResponse>(res);
   if (!res.ok || !data.ok || !data.user) {
     throw new Error(data.error || 'アカウント登録に失敗しました');
   }
@@ -43,7 +44,7 @@ export async function loginUser(username: string, password: string): Promise<Aut
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: username.trim(), password }),
   });
-  const data = (await res.json()) as AuthSessionResponse;
+  const data = await safeResponseJson<AuthSessionResponse>(res);
   if (!res.ok || !data.ok || !data.user) {
     throw new Error(data.error || 'ログインに失敗しました');
   }
@@ -67,10 +68,10 @@ export async function syncUserFavorites(favoriteIds: string[]): Promise<AuthUser
     body: JSON.stringify({ favorites: favoriteIds }),
   });
   if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    const err = await safeResponseJson<{ error?: string }>(res).catch(() => ({ error: undefined }));
     throw new Error(err.error || 'お気に入りのクラウド同期に失敗しました');
   }
-  const data = (await res.json()) as AuthSessionResponse;
+  const data = await safeResponseJson<AuthSessionResponse>(res);
   if (data.user) emitAuthUpdate(data.user);
   return data.user;
 }

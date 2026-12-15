@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, ExternalLink, Flame, Info, Languages, RefreshCw, ShieldCheck, Tv, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, Flame, Info, Languages, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import {
   DEFAULT_APP_SETTINGS,
   TRANSLATION_LANG_OPTIONS,
@@ -78,10 +78,10 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         <div className="flex items-center justify-between border-b border-zinc-200 dark:border-[#2a2a2a] px-5 py-4">
           <div className="flex flex-col gap-0.5">
             <h2 className="text-base font-bold text-[#0f0f0f] dark:text-white">
-              寿司tube 設定 (自動翻訳 · 外部復旧 · Pixiv · ニコニコ)
+              寿司tube 設定 (自動翻訳 · 外部復旧 · Pixiv · 漫画)
             </h2>
             <p className="text-xs text-[#606060] dark:text-[#aaaaaa]">
-              YouTube / Pixiv / ニコニコ / エロ漫画 / 検索すべてに設定が即時反映されます。
+              YouTube / Pixiv / 漫画 / 検索すべてに設定が即時反映されます。
             </p>
           </div>
           <button
@@ -257,35 +257,6 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-zinc-200/70 dark:border-[#2a2a2a]">
-              <div className="flex items-center gap-2">
-                <Tv className="h-4 w-4 text-[#0f0f0f] dark:text-white" />
-                <span className="text-xs font-semibold">ニコニコ弾幕コメント表示</span>
-              </div>
-              <div className="flex items-center gap-3 text-xs">
-                <button
-                  type="button"
-                  onClick={() => updateSettings({ danmakuEnabled: !settings.danmakuEnabled })}
-                  className={`min-h-[38px] rounded-full px-3.5 font-semibold ${
-                    settings.danmakuEnabled ? 'bg-emerald-600 text-white' : 'bg-zinc-300 dark:bg-zinc-700'
-                  }`}
-                >
-                  弾幕: {settings.danmakuEnabled ? 'ON' : 'OFF'}
-                </button>
-                <label className="flex items-center gap-1.5">
-                  <span>透明度</span>
-                  <input
-                    type="range"
-                    min={0.2}
-                    max={1}
-                    step={0.1}
-                    value={settings.danmakuOpacity}
-                    onChange={(e) => updateSettings({ danmakuOpacity: Number(e.target.value) })}
-                    className="w-24 accent-[#0f0f0f] dark:accent-white"
-                  />
-                </label>
-              </div>
-            </div>
           </section>
 
           {/* Section 3: External 320+ Auto Recovery */}
@@ -380,7 +351,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                 type="button"
                 onClick={() => {
                   const cmd =
-                    'git clone https://github.com/tadokorok06-code/sushi-tool-app.git && cd sushi-tool-app && npm install && npm run build && PORT=3000 npm start';
+                    'git clone https://github.com/yaju114514810/YouTubeServerBeta.git && cd YouTubeServerBeta && npm install && npm run build && PORT=3000 npm start';
                   navigator.clipboard?.writeText(cmd).then(() => {
                     setCopiedDeployCmd(true);
                     window.setTimeout(() => setCopiedDeployCmd(false), 1800);
@@ -416,8 +387,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               </div>
             </div>
             <pre className="overflow-x-auto rounded-lg bg-[#0f0f13] p-2.5 font-mono text-[11px] leading-relaxed text-zinc-200">
-{`git clone https://github.com/tadokorok06-code/sushi-tool-app.git
-cd sushi-tool-app && npm install && npm run build
+{`git clone https://github.com/yaju114514810/YouTubeServerBeta.git
+cd YouTubeServerBeta && npm install && npm run build
 PORT=3000 npm start  # 開発時は npm run dev`}
             </pre>
             <p className="text-[11px] leading-relaxed text-[#606060] dark:text-[#aaaaaa]">
@@ -428,12 +399,12 @@ PORT=3000 npm start  # 開発時は npm run dev`}
                 Edu再生は正規 <code className="font-mono">youtubeeducation.com</code> を使用しています。
               </span>
               <a
-                href="https://github.com/tadokorok06-code/sushi-tool-app"
+                href="https://github.com/yaju114514810/YouTubeServerBeta"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
               >
-                <span>github.com/tadokorok06-code/sushi-tool-app</span>
+                <span>github.com/yaju114514810/YouTubeServerBeta</span>
                 <ExternalLink className="h-3 w-3 shrink-0" />
               </a>
             </div>

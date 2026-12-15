@@ -1,6 +1,9 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowRight,
   ArrowUp,
+  BarChart3,
   BookOpen,
   Check,
   ChevronDown,
@@ -10,26 +13,35 @@ import {
   ExternalLink,
   Eye,
   FileCode2,
+  Files,
   FileText,
   Folder,
   FolderGit2,
+  FolderPlus,
+  GitBranch,
   Globe,
   Hammer,
+  Image as ImageIcon,
   ImagePlus,
   KeyRound,
   Laptop,
   Loader2,
+  LogIn,
+  Maximize2,
   MessageSquare,
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
   Paperclip,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Smartphone,
   Sparkles,
+  Star,
+  Table2,
   Tablet,
   Trash2,
   UploadCloud,
@@ -38,128 +50,147 @@ import {
 import type {
   AiAccessMode,
   AiAttachment,
+  AiBuilderFile,
   AiBuilderResponse,
   AiChatMessage,
   AiChatResponse,
   AiChatThread,
   AiModelOption,
   GitHubRepoResponse,
+  GitHubUserRepoSummary,
+  GitHubUserResponse,
 } from '../types/invidious';
-import { probeApi } from '../lib/api';
-
-interface AiChatViewProps {
-  onOpenProxyUrl?: (url: string) => void;
-}
+import { probeApi, safeResponseJson } from '../lib/api';
 
 type StudioWorkspaceTab = 'chat' | 'builder';
 type BuilderRightTab = 'preview' | 'code' | 'github';
 type PreviewViewport = 'desktop' | 'ipad' | 'mobile';
 
-const THREADS_STORAGE_KEY = 'sushitube_yaju_ai_threads_v1';
+const THREADS_STORAGE_KEY = 'sushitube_sushi_ai_threads_v1';
+const LEGACY_THREADS_STORAGE_KEY = 'sushitube_yaju_ai_threads_v1';
 const DEFAULT_GITHUB_REPO = 'yaju114514810/YouTubeServerBeta';
 
 const FALLBACK_MODELS: AiModelOption[] = [
   {
     id: 'yaju-ai-pro',
-    name: 'YAJU & AI 2.0 Ultra (マルチソース並列解析)',
-    provider: 'YAJU Engine + 1000+Web',
+    name: '寿司AI Standard',
+    provider: '寿司AI · 高速統合推論',
     mode: 'no-api',
-    badge: 'RAG',
-    description: 'Wikipedia日英・Web検索・Qiita・Zenn・GitHub・MDN・StackOverflow等を高速統合。',
+    badge: '標準',
+    description: '関連性の高いWeb情報と技術知識を並列解析し、図解・表・要点で分かりやすく回答。',
   },
   {
     id: 'yaju-web-rag',
-    name: 'YAJU Deep Research (深掘り調査)',
-    provider: 'Live Multi-Source + 本文抽出',
+    name: '寿司AI Deep Research',
+    provider: '寿司AI · 深掘り調査＆図解',
     mode: 'no-api',
-    badge: '調査',
-    description: 'ページ本文の直接抽出・学術arXiv・複数ソース比較レポートに特化。',
+    badge: '深掘り',
+    description: 'Web本文抽出・技術ドキュメントを厳格フィルタリングして構造化・図解レポートを生成。',
   },
   {
-    id: 'llm7-kimi-code',
-    name: 'Kimi K2.7 Code (サイト構築・設計)',
-    provider: 'Free Cloud API',
+    id: 'yaju-code-architect',
+    name: '寿司AI Code Architect',
+    provider: '寿司AI · 開発・構成設計',
     mode: 'no-api',
-    badge: 'CODE',
-    description: 'HTML/CSS/TSアプリ生成と高度なシステム設計に強い無料コード特化モデル。',
+    badge: '開発',
+    description: 'TypeScript / HTML5 / Node.js のコード生成とアーキテクチャ図解に特化。',
   },
   {
-    id: 'gemini-4-hydrogen',
-    name: 'Gemini 4 Hydrogen',
-    provider: 'Gemini Server API',
+    id: 'yaju-api-turbo',
+    name: '寿司AI Turbo (API)',
+    provider: '寿司AI · API高速マルチモーダル',
     mode: 'api',
-    badge: 'API',
-    description: '高速・低遅延なGemini標準モデル。画像・ファイルマルチモーダル対応。',
+    badge: 'API高速',
+    description: '画像・ファイル解析と低遅延な構造化・図解出力に対応。',
   },
   {
-    id: 'gemini-4-neon',
-    name: 'Gemini 4 Neon',
-    provider: 'Gemini Server API',
+    id: 'yaju-api-ultra',
+    name: '寿司AI Ultra Thinking (API)',
+    provider: '寿司AI · API深層推論',
     mode: 'api',
-    badge: 'API',
-    description: '深い思考推論 (ThinkingLevel HIGH) でWeb生成や難問を解決。',
-  },
-  {
-    id: 'gemini-4-carbon',
-    name: 'Gemini 4 Carbon',
-    provider: 'Gemini Server API',
-    mode: 'api',
-    badge: 'API',
-    description: '高難易度コーディング・複雑な設計・長文マルチモーダル解析モデル。',
+    badge: 'API最上位',
+    description: '高難度の論理推論・システム設計・長文マルチモーダル解析を実行。',
   },
 ];
 
+const VALID_YAJU_MODEL_IDS = new Set(FALLBACK_MODELS.map((m) => m.id));
+
 const STARTER_CARDS = [
+  {
+    category: '図解・科学解説',
+    title: '量子コンピュータの仕組みを図とイラストで理解',
+    prompt:
+      '量子コンピュータが従来のコンピュータとどう違うのか、重ね合わせや量子もつれの概念イラスト（SVG図解）と性能比較表を使って中学生にもわかるように解説してください。',
+    icon: Sparkles,
+  },
+  {
+    category: '比較・技術調査',
+    title: 'React / Next.js / Vue の選定基準を比較表で整理',
+    prompt:
+      'Webアプリ開発における React、Next.js、Vue 3 の違いを比較表・フロー図・特性スコアグラフを使って分かりやすく整理してください。',
+    icon: Table2,
+  },
   {
     category: 'コード設計',
     title: 'TypeScript の型安全な非同期キュー実装',
     prompt:
-      'TypeScript で同時実行数を制限できる非同期タスクキュー（AbortSignal対応）を、実用的なクラス設計と使用例つきで実装してください。',
+      'TypeScript で同時実行数を制限できる非同期タスクキュー（AbortSignal対応）を、処理フロー図と実用的な実装コード・使用例つきで解説してください。',
     icon: Code2,
   },
   {
-    category: '深掘り調査',
-    title: 'Web技術と最新ブラウザ標準の要点整理',
+    category: '学習・数学',
+    title: 'フーリエ変換を波形イラスト付きで直感解説',
     prompt:
-      '最新のWeb開発における Server Components、Edge Runtime、WebGPU の実用シーンと選定基準を表形式で比較してまとめてください。',
-    icon: Search,
-  },
-  {
-    category: '学習・解説',
-    title: '数学・物理の直感的な構造解説',
-    prompt:
-      'フーリエ変換がなぜ「波の分解」と呼ばれるのか、式の意味と音声・画像処理への応用まで順を追って分かりやすく解説してください。',
+      'フーリエ変換がなぜ「波の分解」と呼ばれるのか、波形のSVGイラスト・数式の意味・音声や画像処理への応用ステップまで分かりやすく解説してください。',
     icon: BookOpen,
-  },
-  {
-    category: '文章・仕様書',
-    title: '技術仕様書・要約テンプレートの作成',
-    prompt:
-      '長い英語の技術記事やドキュメントを日本語で正確に3分で把握するための構造化要約プロンプトと出力フォーマットを作成してください。',
-    icon: FileText,
   },
 ] as const;
 
+type VisualOutputPreset = 'auto' | 'diagram' | 'table' | 'steps';
+
+const VISUAL_PRESET_OPTIONS: {
+  id: VisualOutputPreset;
+  label: string;
+  suffix: string;
+}[] = [
+  { id: 'auto', label: '標準 (バランス図解)', suffix: '' },
+  {
+    id: 'diagram',
+    label: '図解＋イラスト重視',
+    suffix: '\n\n【出力指定】概念や仕組みが一目で分かるように、図解フロー(diagram)と見やすいSVGイラスト図解(svg)を必ず入れて直感的に説明してください。',
+  },
+  {
+    id: 'table',
+    label: '比較表＋グラフ',
+    suffix: '\n\n【出力指定】違いや特徴をMarkdownの比較表と数値比較チャート(chart)を中心に整理して比較してください。',
+  },
+  {
+    id: 'steps',
+    label: '手順・ステップ分解',
+    suffix: '\n\n【出力指定】初心者でも迷わないよう、番号付きステップと処理フロー図(diagram)に分けて順番に解説してください。',
+  },
+];
+
 const BUILDER_TEMPLATES = [
   {
-    label: '🎬 動画ストリーミングUI',
+    label: '動画ストリーミングUI',
     prompt:
       'YouTube風の洗練された動画ポータルサイトを作成してください。検索バー、カテゴリフィルタ、再生モーダル、コメント投稿、お気に入り保存機能とレスポンシブグリッドを実装してください。',
   },
   {
-    label: '🎮 ブラウザミニゲーム',
+    label: 'Node.js APIサーバー',
+    prompt:
+      'Node.js + Express + TypeScript で動くREST APIサーバー (server.ts, package.json) と、ブラウザから各エンドポイントを試せる管理ダッシュボード (index.html) をフルスタックで作成してください。',
+  },
+  {
+    label: 'ブラウザミニゲーム',
     prompt:
       'PCキーボードとiPadタッチの両方で快適に遊べる、HTML5 Canvas製のスタイリッシュなブロック崩し＆コンボスコア付きアーケードゲームを作成してください。',
   },
   {
-    label: '📊 分析ダッシュボード',
+    label: '分析ダッシュボード',
     prompt:
       'リアルタイム風に動く売上・アクセスKPIカード、Canvas棒グラフ・折れ線グラフ、検索・フィルタ付きデータテーブルを備えたSaaS管理ダッシュボードを作成してください。',
-  },
-  {
-    label: '🧮 高機能関数電卓',
-    prompt:
-      '計算履歴、sin/cos/tan/log計算、ダーク/ライト切替を備えたプロ仕様のWeb関数電卓アプリを作成してください。',
   },
 ] as const;
 
@@ -169,12 +200,12 @@ const DEFAULT_BUILDER_HTML = `<!DOCTYPE html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <title>YAJU AI Studio Preview</title>
+  <title>寿司AI Studio Preview</title>
 </head>
 <body class="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-6">
   <div class="max-w-lg w-full rounded-2xl border border-zinc-800 bg-zinc-900/90 p-7 text-center shadow-2xl">
-    <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600/20 text-blue-400 font-bold text-xl">Y</div>
-    <h1 class="text-xl font-bold tracking-tight mb-2">YAJU AI Studio サイト制作モード</h1>
+    <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600/20 text-blue-400 font-bold text-xl">寿</div>
+    <h1 class="text-xl font-bold tracking-tight mb-2">寿司AI Studio サイト制作モード</h1>
     <p class="text-sm text-zinc-400 leading-relaxed mb-5">
       左のパネルに作りたいサイトやアプリの内容を入力するか、画像・コードファイル・GitHubのファイルを添付して「サイト生成」を押すと、ここにライブプレビューが表示されます。
     </p>
@@ -185,13 +216,48 @@ const DEFAULT_BUILDER_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
+function normalizeLegacyModelId(modelId?: string, mode?: AiAccessMode): string {
+  if (modelId && VALID_YAJU_MODEL_IDS.has(modelId)) return modelId;
+  if (mode === 'api' || (modelId && modelId.startsWith('gemini-'))) return 'yaju-api-turbo';
+  if (modelId && modelId.includes('code')) return 'yaju-code-architect';
+  return 'yaju-ai-pro';
+}
+
+function sanitizeDisplayText(text: string): string {
+  return String(text || '')
+    .replace(/\uFFFD/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/\n{3,}/g, '\n\n');
+}
+
+function normalizeModelUsedLabel(label?: string): string | undefined {
+  if (!label) return undefined;
+  if (/YAJU/i.test(label)) {
+    return label.replace(/YAJU\s*&?\s*AI/gi, '寿司AI');
+  }
+  if (/gemini|gpt|kimi|gemma|pollinations|claude/i.test(label) && !/寿司AI/i.test(label)) {
+    return '寿司AI Engine';
+  }
+  return label;
+}
+
 function loadThreads(): AiChatThread[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(THREADS_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(THREADS_STORAGE_KEY) ||
+      window.localStorage.getItem(LEGACY_THREADS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((th) => {
+      const mode: AiAccessMode = th?.mode === 'api' ? 'api' : 'no-api';
+      return {
+        ...th,
+        mode,
+        modelId: normalizeLegacyModelId(th?.modelId, mode),
+      };
+    });
   } catch {
     return [];
   }
@@ -227,36 +293,101 @@ function formatDateGroup(ts: number): string {
   return '過去の履歴';
 }
 
+async function compressImageDataUrl(rawDataUrl: string, mimeType: string): Promise<string> {
+  if (typeof window === 'undefined' || rawDataUrl.length < 350_000) return rawDataUrl;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 1600;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const outMime = mimeType === 'image/png' && rawDataUrl.length < 700_000 ? 'image/png' : 'image/jpeg';
+        resolve(canvas.toDataURL(outMime, 0.86));
+      } catch {
+        resolve(rawDataUrl);
+      }
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+}
+
+function decodeTextBufferWithFallback(buffer: ArrayBuffer, fileName: string): string {
+  const bytes = new Uint8Array(buffer);
+  const isPdf = fileName.toLowerCase().endsWith('.pdf') || (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46);
+  if (isPdf) {
+    const rawLatin = new TextDecoder('latin1').decode(bytes);
+    const literalChunks: string[] = [];
+    const matches = rawLatin.matchAll(/\(([^()\\]{2,200})\)\s*Tj/g);
+    for (const m of matches) {
+      literalChunks.push(m[1]);
+      if (literalChunks.length >= 250) break;
+    }
+    const extracted = literalChunks.join(' ').replace(/\s+/g, ' ').trim();
+    return extracted
+      ? `[PDF抽出テキスト: ${fileName}]\n${extracted.slice(0, 18_000)}`
+      : `[PDFファイル: ${fileName} (${Math.round(bytes.length / 1024)}KB) — 画像スクリーンショットとして添付すると細部まで視覚解析できます]`;
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      return new TextDecoder('shift_jis').decode(bytes);
+    } catch {
+      return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    }
+  }
+}
+
 async function readFilesToAttachments(files: FileList | File[]): Promise<AiAttachment[]> {
   const list = Array.from(files).slice(0, 5);
   const out: AiAttachment[] = [];
 
   for (const file of list) {
-    if (file.size > 4_500_000) continue;
-    const isImage = file.type.startsWith('image/');
+    if (file.size > 6_000_000) continue;
+    const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
     if (isImage) {
-      const dataBase64 = await new Promise<string>((resolve) => {
+      const rawDataUrl = await new Promise<string>((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ''));
         reader.onerror = () => resolve('');
         reader.readAsDataURL(file);
       });
-      if (dataBase64) {
+      if (rawDataUrl) {
+        const optimized = await compressImageDataUrl(rawDataUrl, file.type || 'image/jpeg');
+        const detectedMime = optimized.match(/^data:([^;]+);/)?.[1] || file.type || 'image/jpeg';
         out.push({
           id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           name: file.name || 'image.png',
-          mimeType: file.type || 'image/png',
+          mimeType: detectedMime,
           sizeBytes: file.size,
           kind: 'image',
-          dataBase64,
+          dataBase64: optimized,
         });
       }
     } else {
       const textContent = await new Promise<string>((resolve) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onload = () => {
+          if (reader.result instanceof ArrayBuffer) {
+            resolve(decodeTextBufferWithFallback(reader.result, file.name || 'file.txt'));
+          } else {
+            resolve(String(reader.result || ''));
+          }
+        };
         reader.onerror = () => resolve('');
-        reader.readAsText(file);
+        reader.readAsArrayBuffer(file);
       });
       out.push({
         id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -264,24 +395,24 @@ async function readFilesToAttachments(files: FileList | File[]): Promise<AiAttac
         mimeType: file.type || 'text/plain',
         sizeBytes: file.size,
         kind: 'text',
-        textContent: textContent.slice(0, 20_000),
+        textContent: textContent.slice(0, 24_000),
       });
     }
   }
   return out;
 }
 
-function renderInlineFormatting(
-  text: string,
-  onOpenProxyUrl?: (url: string) => void,
-): React.ReactNode[] {
-  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^)]+\))/g);
+function renderInlineFormatting(text: string): React.ReactNode[] {
+  const clean = sanitizeDisplayText(text);
+  const parts = clean.split(
+    /(`[^`]+`|\*\*[^*]+\*\*|\$[^$\n]+\$|\[[^\]]+\]\(https?:\/\/[^)]+\)|\*[^*\n]+\*)/g,
+  );
   return parts.map((part, idx) => {
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
       return (
         <code
           key={idx}
-          className="rounded-md border border-zinc-200/80 dark:border-[#2e2e36] bg-zinc-100 dark:bg-[#202027] px-1.5 py-0.5 font-mono text-[12px] text-[#0f0f0f] dark:text-[#e4e4e7]"
+          className="rounded-md border border-zinc-200/80 dark:border-[#2e2e36] bg-zinc-100/90 dark:bg-[#1e1f27] px-1.5 py-0.5 font-mono text-[13px] text-[#0f0f0f] dark:text-[#e4e4e7]"
         >
           {part.slice(1, -1)}
         </code>
@@ -289,9 +420,26 @@ function renderInlineFormatting(
     }
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
-        <strong key={idx} className="font-semibold text-[#0f0f0f] dark:text-white">
+        <strong key={idx} className="font-bold text-[#0f0f0f] dark:text-white">
           {part.slice(2, -2)}
         </strong>
+      );
+    }
+    if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
+      return (
+        <span
+          key={idx}
+          className="mx-0.5 inline-block rounded-md border border-blue-500/20 bg-blue-50/70 dark:bg-blue-950/30 px-1.5 py-0.5 font-mono text-[13px] italic text-blue-700 dark:text-sky-300"
+        >
+          {part.slice(1, -1)}
+        </span>
+      );
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2 && !part.startsWith('**')) {
+      return (
+        <em key={idx} className="italic text-[#27272a] dark:text-[#d4d4d8]">
+          {part.slice(1, -1)}
+        </em>
       );
     }
     const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/);
@@ -299,48 +447,577 @@ function renderInlineFormatting(
       const label = linkMatch[1];
       const href = linkMatch[2];
       return (
-        <button
+        <a
           key={idx}
-          type="button"
-          onClick={() =>
-            onOpenProxyUrl ? onOpenProxyUrl(href) : window.open(href, '_blank', 'noopener,noreferrer')
-          }
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
           className="font-medium text-blue-600 dark:text-blue-400 underline underline-offset-2 hover:opacity-80"
         >
           {label}
-        </button>
+        </a>
       );
     }
     return <Fragment key={idx}>{part}</Fragment>;
   });
 }
 
+function tryParseRelaxedJson(raw: string): unknown | null {
+  const cleaned = raw
+    .trim()
+    .replace(/,\s*([\]}])/g, '$1')
+    .replace(/[\u201C\u201D]/g, '"');
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    return null;
+  }
+}
+
+interface ParsedDiagramNode {
+  id: string;
+  label: string;
+  desc?: string;
+}
+
+interface ParsedDiagramEdge {
+  from: string;
+  to: string;
+  label?: string;
+}
+
+function parseDiagramSpec(raw: string): {
+  title: string;
+  nodes: ParsedDiagramNode[];
+  edges: ParsedDiagramEdge[];
+} | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // 1. JSON format
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const obj = tryParseRelaxedJson(trimmed) as Record<string, unknown> | unknown[] | null;
+    if (obj) {
+      const rawNodes: unknown[] = Array.isArray(obj)
+        ? obj
+        : Array.isArray(obj?.nodes)
+          ? obj.nodes
+          : Array.isArray(obj?.steps)
+            ? obj.steps
+            : [];
+      const nodes: ParsedDiagramNode[] = rawNodes
+        .map((n: unknown, idx: number): ParsedDiagramNode | null => {
+          if (typeof n === 'string') return { id: String(idx + 1), label: n };
+          if (n && typeof n === 'object') {
+            const o = n as Record<string, unknown>;
+            const label = String(o.label || o.title || o.name || o.id || '').trim();
+            if (!label) return null;
+            return {
+              id: String(o.id || idx + 1),
+              label,
+              desc: typeof o.desc === 'string' ? o.desc : typeof o.note === 'string' ? o.note : undefined,
+            };
+          }
+          return null;
+        })
+        .filter((x): x is ParsedDiagramNode => x !== null);
+
+      const rawEdges: unknown[] = !Array.isArray(obj) && Array.isArray(obj?.edges) ? obj.edges : [];
+      const edges: ParsedDiagramEdge[] = rawEdges
+        .map((e: unknown): ParsedDiagramEdge | null => {
+          if (!e || typeof e !== 'object') return null;
+          const o = e as Record<string, unknown>;
+          const from = String(o.from || o.source || '').trim();
+          const to = String(o.to || o.target || '').trim();
+          if (!from || !to) return null;
+          return {
+            from,
+            to,
+            label: typeof o.label === 'string' ? o.label : undefined,
+          };
+        })
+        .filter((x): x is ParsedDiagramEdge => x !== null);
+
+      if (nodes.length > 0) {
+        return {
+          title:
+            !Array.isArray(obj) && typeof obj?.title === 'string' && obj.title.trim()
+              ? obj.title.trim()
+              : '構成・フロー図',
+          nodes,
+          edges,
+        };
+      }
+    }
+  }
+
+  // 2. Mermaid / arrow text format
+  const nodeMap = new Map<string, ParsedDiagramNode>();
+  const edges: ParsedDiagramEdge[] = [];
+
+  const extractNode = (token: string): ParsedDiagramNode => {
+    const cleanTok = token.trim().replace(/;$/, '');
+    const m = cleanTok.match(/^([A-Za-z0-9_\u3040-\u30ff\u4e00-\u9faf-]+)\s*(?:\[(.*?)\]|\((.*?)\)|\{(.*?)\}|"(.*?)")?$/);
+    if (m) {
+      const id = m[1];
+      const label = (m[2] || m[3] || m[4] || m[5] || id).replace(/^["']|["']$/g, '').trim();
+      if (!nodeMap.has(id)) {
+        nodeMap.set(id, { id, label });
+      } else if (label !== id) {
+        nodeMap.set(id, { ...nodeMap.get(id)!, label });
+      }
+      return nodeMap.get(id)!;
+    }
+    const fallbackId = cleanTok.slice(0, 24);
+    if (!nodeMap.has(fallbackId)) {
+      nodeMap.set(fallbackId, { id: fallbackId, label: cleanTok });
+    }
+    return nodeMap.get(fallbackId)!;
+  };
+
+  for (const rawLine of trimmed.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || /^(graph|flowchart|sequenceDiagram|classDiagram|stateDiagram|%%)/i.test(line)) {
+      continue;
+    }
+    const edgeMatch = line.match(/^(.+?)\s*(?:--+>|==+>|->|=>)\s*(?:\|([^|]+)\|\s*)?(.+)$/);
+    if (edgeMatch) {
+      const leftNode = extractNode(edgeMatch[1]);
+      const rightNode = extractNode(edgeMatch[3]);
+      edges.push({
+        from: leftNode.id,
+        to: rightNode.id,
+        label: edgeMatch[2]?.trim(),
+      });
+    } else if (/^[-*•\d.]+\s+/.test(line)) {
+      const label = line.replace(/^[-*•\d.]+\s+/, '').trim();
+      if (label) {
+        const id = `step_${nodeMap.size + 1}`;
+        nodeMap.set(id, { id, label });
+      }
+    }
+  }
+
+  const nodes = Array.from(nodeMap.values());
+  if (nodes.length === 0) return null;
+  return { title: '構成・フロー図', nodes, edges };
+}
+
+function DiagramVisualBlock({ raw }: { raw: string }) {
+  const parsed = parseDiagramSpec(raw);
+  if (!parsed) {
+    return (
+      <pre className="kuro-scroll my-1 overflow-x-auto rounded-xl border border-zinc-200 dark:border-[#2a2a32] bg-[#0f1117] p-4 font-mono text-[13px] leading-relaxed text-zinc-100">
+        <code>{raw}</code>
+      </pre>
+    );
+  }
+
+  const labelById = new Map(parsed.nodes.map((n) => [n.id, n.label]));
+
+  return (
+    <div className="my-2 rounded-2xl border border-zinc-200 dark:border-[#2a2d3a] bg-zinc-50/90 dark:bg-[#13151d] p-4 sm:p-5 flex flex-col gap-3.5">
+      <div className="flex items-center justify-between gap-2 border-b border-zinc-200/80 dark:border-[#232633] pb-2.5">
+        <span className="inline-flex items-center gap-2 text-[13px] font-bold text-[#0f0f0f] dark:text-white">
+          <GitBranch className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+          <span>{parsed.title}</span>
+        </span>
+        <span className="font-mono text-[11px] text-[#71717a] tabular-nums">{parsed.nodes.length} ステップ</span>
+      </div>
+
+      <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5">
+        {parsed.nodes.map((node, idx) => {
+          const edgeToNext =
+            idx < parsed.nodes.length - 1
+              ? parsed.edges.find((e) => e.from === node.id && e.to === parsed.nodes[idx + 1]?.id)
+              : undefined;
+          return (
+            <Fragment key={`${node.id}-${idx}`}>
+              <div className="min-w-[155px] sm:max-w-[235px] flex-1 rounded-xl border border-zinc-200 dark:border-[#2d3040] bg-white dark:bg-[#191b25] px-3.5 py-3">
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-600/15 font-mono text-[11px] font-bold text-blue-600 dark:text-blue-400 tabular-nums">
+                    {idx + 1}
+                  </span>
+                  <span className="text-[13px] font-bold text-[#0f0f0f] dark:text-white leading-snug">
+                    {node.label}
+                  </span>
+                </div>
+                {node.desc && (
+                  <p className="text-xs leading-relaxed text-[#52525b] dark:text-[#a1a1aa] pl-7">
+                    {node.desc}
+                  </p>
+                )}
+              </div>
+              {idx < parsed.nodes.length - 1 && (
+                <div className="flex flex-col items-center justify-center px-0.5 text-[#71717a]">
+                  {edgeToNext?.label && (
+                    <span className="mb-0.5 font-mono text-[10px] font-medium text-blue-600 dark:text-sky-400">
+                      {edgeToNext.label}
+                    </span>
+                  )}
+                  <ArrowRight className="hidden sm:block h-4 w-4 text-blue-500" />
+                  <ArrowDown className="sm:hidden h-4 w-4 text-blue-500" />
+                </div>
+              )}
+            </Fragment>
+          );
+        })}
+      </div>
+
+      {parsed.edges.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-zinc-200/70 dark:border-[#232633]">
+          {parsed.edges.slice(0, 10).map((ed, idx) => (
+            <span
+              key={idx}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#2a2d3a] bg-white/90 dark:bg-[#171923] px-2.5 py-1 text-[11px] text-[#52525b] dark:text-[#a1a1aa]"
+            >
+              <span className="font-medium text-[#0f0f0f] dark:text-[#e4e4e7]">
+                {labelById.get(ed.from) || ed.from}
+              </span>
+              <ArrowRight className="h-3 w-3 text-blue-500 shrink-0" />
+              {ed.label && <span className="text-blue-600 dark:text-sky-400">{ed.label}:</span>}
+              <span className="font-medium text-[#0f0f0f] dark:text-[#e4e4e7]">
+                {labelById.get(ed.to) || ed.to}
+              </span>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface ParsedChartItem {
+  label: string;
+  value: number;
+  unit?: string;
+}
+
+function parseChartSpec(raw: string): { title: string; items: ParsedChartItem[] } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const obj = tryParseRelaxedJson(trimmed) as Record<string, unknown> | unknown[] | null;
+    if (obj) {
+      const arr: unknown[] = Array.isArray(obj)
+        ? obj
+        : Array.isArray(obj?.items)
+          ? obj.items
+          : Array.isArray(obj?.data)
+            ? obj.data
+            : [];
+      const items: ParsedChartItem[] = arr
+        .map((it: unknown): ParsedChartItem | null => {
+          if (!it || typeof it !== 'object') return null;
+          const o = it as Record<string, unknown>;
+          const label = String(o.label || o.name || '').trim();
+          const val = Number(o.value ?? o.score ?? o.count);
+          if (!label || !Number.isFinite(val)) return null;
+          return {
+            label,
+            value: val,
+            unit: typeof o.unit === 'string' ? o.unit : undefined,
+          };
+        })
+        .filter((x): x is ParsedChartItem => x !== null);
+
+      if (items.length > 0) {
+        return {
+          title:
+            !Array.isArray(obj) && typeof obj?.title === 'string' && obj.title.trim()
+              ? obj.title.trim()
+              : 'データ比較グラフ',
+          items,
+        };
+      }
+    }
+  }
+
+  const items: ParsedChartItem[] = [];
+  for (const line of trimmed.split('\n')) {
+    const m = line.trim().match(/^([^:|]+)[:|]\s*([-+]?\d+(?:\.\d+)?)\s*(.*)$/);
+    if (m) {
+      const val = Number(m[2]);
+      if (Number.isFinite(val)) {
+        items.push({
+          label: m[1].trim(),
+          value: val,
+          unit: m[3]?.trim() || undefined,
+        });
+      }
+    }
+  }
+  if (items.length === 0) return null;
+  return { title: 'データ比較グラフ', items };
+}
+
+function ChartVisualBlock({ raw }: { raw: string }) {
+  const parsed = parseChartSpec(raw);
+  if (!parsed) {
+    return (
+      <pre className="kuro-scroll my-1 overflow-x-auto rounded-xl border border-zinc-200 dark:border-[#2a2a32] bg-[#0f1117] p-4 font-mono text-[13px] leading-relaxed text-zinc-100">
+        <code>{raw}</code>
+      </pre>
+    );
+  }
+
+  const maxVal = Math.max(...parsed.items.map((it) => Math.abs(it.value)), 1);
+  const barColors = [
+    'bg-blue-600 dark:bg-blue-500',
+    'bg-emerald-600 dark:bg-emerald-500',
+    'bg-violet-600 dark:bg-violet-500',
+    'bg-amber-500',
+    'bg-rose-500',
+  ];
+
+  return (
+    <div className="my-2 rounded-2xl border border-zinc-200 dark:border-[#2a2d3a] bg-zinc-50/90 dark:bg-[#13151d] p-4 sm:p-5 flex flex-col gap-3.5">
+      <div className="flex items-center justify-between gap-2 border-b border-zinc-200/80 dark:border-[#232633] pb-2.5">
+        <span className="inline-flex items-center gap-2 text-[13px] font-bold text-[#0f0f0f] dark:text-white">
+          <BarChart3 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+          <span>{parsed.title}</span>
+        </span>
+        <span className="font-mono text-[11px] text-[#71717a] tabular-nums">{parsed.items.length} 項目</span>
+      </div>
+
+      <div className="flex flex-col gap-3">
+        {parsed.items.map((item, idx) => {
+          const pct = Math.max(5, Math.min(100, (Math.abs(item.value) / maxVal) * 100));
+          const isTop = Math.abs(item.value) === maxVal && parsed.items.length > 1;
+          return (
+            <div key={`${item.label}-${idx}`} className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2 text-[13px]">
+                <span className={`font-medium truncate ${isTop ? 'text-[#0f0f0f] dark:text-white font-semibold' : 'text-[#27272a] dark:text-[#d4d4d8]'}`}>
+                  {item.label}
+                </span>
+                <span className="font-mono font-bold text-[#0f0f0f] dark:text-white tabular-nums shrink-0">
+                  {item.value.toLocaleString()}
+                  {item.unit ? ` ${item.unit}` : ''}
+                </span>
+              </div>
+              <div className="h-3 w-full overflow-hidden rounded-full bg-zinc-200/90 dark:bg-[#222533]">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${barColors[idx % barColors.length]}`}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function sanitizeSvgMarkup(raw: string): string | null {
+  const cleaned = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<(iframe|object|embed)[\s\S]*?<\/\1>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '')
+    .trim();
+  const match = cleaned.match(/<svg[\s\S]*<\/svg>/i);
+  if (!match) return null;
+  let svg = match[0];
+  if (!/xmlns\s*=/i.test(svg)) {
+    svg = svg.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  return svg;
+}
+
+function SvgIllustrationBlock({ raw }: { raw: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const safeSvg = sanitizeSvgMarkup(raw);
+  if (!safeSvg) {
+    return (
+      <pre className="kuro-scroll my-1 overflow-x-auto rounded-xl border border-zinc-200 dark:border-[#2a2a32] bg-[#0f1117] p-4 font-mono text-[13px] leading-relaxed text-zinc-100">
+        <code>{raw}</code>
+      </pre>
+    );
+  }
+  const hasDarkCanvas = /(?:fill|background)\s*[:=]\s*["']?#(?:0[0-9a-f]{5}|1[0-9a-f]{5}|2[0-9a-f]{5}|0f172a|111827|1e293b)/i.test(safeSvg);
+  const titleMatch = safeSvg.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const diagramLabel = titleMatch?.[1]?.trim() || '図解イラスト';
+  const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(safeSvg)}`;
+
+  const handleDownloadSvg = () => {
+    const blob = new Blob([safeSvg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `sushi-ai-diagram-${Date.now()}.svg`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
+  return (
+    <>
+      <div className="my-2 rounded-2xl border border-zinc-200 dark:border-[#2a2d3a] bg-zinc-50/90 dark:bg-[#13151d] p-4 flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2 border-b border-zinc-200/80 dark:border-[#232633] pb-2">
+          <span className="inline-flex items-center gap-2 text-[13px] font-bold text-[#0f0f0f] dark:text-white">
+            <ImageIcon className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+            <span>{diagramLabel}</span>
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setExpanded(true)}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[#52525b] dark:text-[#a1a1aa] hover:bg-zinc-200/70 dark:hover:bg-[#232634] transition-colors"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>拡大</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadSvg}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[#52525b] dark:text-[#a1a1aa] hover:bg-zinc-200/70 dark:hover:bg-[#232634] transition-colors"
+            >
+              <Download className="h-3 w-3" />
+              <span>SVG保存</span>
+            </button>
+          </div>
+        </div>
+        <div
+          className={`flex items-center justify-center rounded-xl p-3 border ${
+            hasDarkCanvas
+              ? 'bg-[#0b101b] border-[#22283a]'
+              : 'bg-white border-zinc-200/80 dark:border-[#272a36]'
+          }`}
+        >
+          <img
+            src={svgDataUrl}
+            alt={diagramLabel}
+            onClick={() => setExpanded(true)}
+            className="max-h-[360px] w-full max-w-[680px] object-contain cursor-zoom-in"
+          />
+        </div>
+      </div>
+
+      {expanded && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          onClick={() => setExpanded(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex max-h-[90vh] w-full max-w-4xl flex-col gap-3 rounded-2xl border border-zinc-700 bg-[#0e1118] p-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between text-xs text-zinc-200">
+              <span className="font-semibold">{diagramLabel}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadSvg}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-2.5 py-1 hover:bg-zinc-800"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>SVG保存</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpanded(false)}
+                  aria-label="閉じる"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-zinc-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className={`flex items-center justify-center overflow-auto rounded-xl p-4 ${hasDarkCanvas ? 'bg-[#0b101b]' : 'bg-white'}`}>
+              <img src={svgDataUrl} alt={diagramLabel} className="max-h-[75vh] w-full object-contain" />
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function extractSuggestionsFromReply(rawContent: string): {
+  bodyContent: string;
+  suggestions: string[];
+} {
+  const clean = sanitizeDisplayText(rawContent);
+  let suggestions: string[] = [];
+  const bodyContent = clean
+    .replace(/```suggestions\s*\n([\s\S]*?)```/gi, (_m, inner: string) => {
+      const parsed = tryParseRelaxedJson(inner);
+      if (Array.isArray(parsed)) {
+        suggestions = parsed
+          .map((x) => String(x || '').trim())
+          .filter((s) => s.length > 1 && s.length <= 60)
+          .slice(0, 3);
+      } else {
+        suggestions = inner
+          .split('\n')
+          .map((l) => l.replace(/^[-*•\d.]+\s*/, '').replace(/^["']|["'],?$/g, '').trim())
+          .filter((s) => s.length > 1 && s.length <= 60)
+          .slice(0, 3);
+      }
+      return '';
+    })
+    .trim();
+  return { bodyContent, suggestions };
+}
+
 function MarkdownBlocks({
   content,
   onCopyCode,
   copiedCodeKey,
-  onOpenProxyUrl,
 }: {
   content: string;
   onCopyCode: (key: string, code: string) => void;
   copiedCodeKey: string | null;
-  onOpenProxyUrl?: (url: string) => void;
 }) {
-  const segments = content.split(/(```[\w-]*\n[\s\S]*?```)/g);
+  const { bodyContent } = extractSuggestionsFromReply(content);
+  const segments = bodyContent.split(/(```[\w-]*\r?\n[\s\S]*?```|<svg\b[\s\S]*?<\/svg>|\$\$[\s\S]*?\$\$)/gi);
 
   return (
-    <div className="flex flex-col gap-3 text-[15px] leading-[1.7] text-[#18181b] dark:text-[#e4e4e7]">
+    <div className="ai-prose flex flex-col gap-4 text-[15.5px] sm:text-[16px] leading-[1.82] text-[#18181b] dark:text-[#e4e4e7]">
       {segments.map((seg, sIdx) => {
+        if (!seg) return null;
+        const trimmedSeg = seg.trim();
+        if (/^<svg\b/i.test(trimmedSeg) && /<\/svg>$/i.test(trimmedSeg)) {
+          return <SvgIllustrationBlock key={sIdx} raw={trimmedSeg} />;
+        }
+
+        if (seg.startsWith('$$') && seg.endsWith('$$') && seg.length > 4) {
+          const mathExpr = seg.slice(2, -2).trim();
+          return (
+            <div
+              key={sIdx}
+              className="my-1 overflow-x-auto rounded-xl border border-blue-500/20 bg-blue-50/60 dark:bg-[#141724] px-4 py-3 text-center font-mono text-[14px] italic text-blue-800 dark:text-sky-300"
+            >
+              {mathExpr}
+            </div>
+          );
+        }
+
         if (seg.startsWith('```') && seg.endsWith('```')) {
           const firstNl = seg.indexOf('\n');
-          const lang = firstNl > 3 ? seg.slice(3, firstNl).trim() : 'text';
+          const lang = (firstNl > 3 ? seg.slice(3, firstNl).trim() : 'text').toLowerCase();
           const codeBody =
-            firstNl > -1 ? seg.slice(firstNl + 1, -3).replace(/\n$/, '') : seg.slice(3, -3);
+            firstNl > -1 ? seg.slice(firstNl + 1, -3).replace(/\r?\n$/, '') : seg.slice(3, -3);
+
+          if (lang === 'diagram' || lang === 'mermaid') {
+            return <DiagramVisualBlock key={sIdx} raw={codeBody} />;
+          }
+          if (lang === 'chart') {
+            return <ChartVisualBlock key={sIdx} raw={codeBody} />;
+          }
+          if (lang === 'svg' || (lang === 'xml' && /^<svg\b/i.test(codeBody.trim()))) {
+            return <SvgIllustrationBlock key={sIdx} raw={codeBody} />;
+          }
+
           const key = `${sIdx}-${codeBody.length}`;
           return (
             <div
               key={sIdx}
-              className="my-1 overflow-hidden rounded-xl border border-zinc-200 dark:border-[#2a2a32] bg-[#0f1117] text-zinc-100"
+              className="my-1.5 overflow-hidden rounded-xl border border-zinc-200 dark:border-[#2a2a32] bg-[#0f1117] text-zinc-100"
             >
               <div className="flex items-center justify-between border-b border-zinc-800 bg-[#161922] px-4 py-2 font-mono text-[11px] text-zinc-400">
                 <span>{lang || 'text'}</span>
@@ -406,27 +1083,27 @@ function MarkdownBlocks({
             blocks.push(
               <div
                 key={`tbl-${i}`}
-                className="my-1 overflow-x-auto rounded-xl border border-zinc-200 dark:border-[#2a2a32]"
+                className="my-2 overflow-x-auto rounded-2xl border border-zinc-200 dark:border-[#2a2d3a] bg-white dark:bg-[#13141b]"
               >
-                <table className="w-full border-collapse text-left text-xs sm:text-[13px]">
-                  <thead className="bg-zinc-50 dark:bg-[#191920] text-[#0f0f0f] dark:text-white">
+                <table className="w-full border-collapse text-left text-[13px] sm:text-[14px]">
+                  <thead className="bg-zinc-50 dark:bg-[#1a1c26] text-[#0f0f0f] dark:text-white">
                     <tr>
                       {headerCells.map((hc, cIdx) => (
                         <th
                           key={cIdx}
-                          className="border-b border-zinc-200 dark:border-[#2a2a32] px-3.5 py-2.5 font-semibold"
+                          className="border-b border-zinc-200 dark:border-[#2a2d3a] px-4 py-3 font-semibold"
                         >
-                          {renderInlineFormatting(hc, onOpenProxyUrl)}
+                          {renderInlineFormatting(hc)}
                         </th>
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-zinc-200/80 dark:divide-[#24242b]">
+                  <tbody className="divide-y divide-zinc-200/80 dark:divide-[#232531]">
                     {bodyRows.map((row, rIdx) => (
-                      <tr key={rIdx} className="hover:bg-zinc-50/70 dark:hover:bg-[#191920]/60">
+                      <tr key={rIdx} className="hover:bg-zinc-50/70 dark:hover:bg-[#191b24]/70 transition-colors">
                         {row.map((cell, cIdx) => (
-                          <td key={cIdx} className="px-3.5 py-2.5 align-top">
-                            {renderInlineFormatting(cell, onOpenProxyUrl)}
+                          <td key={cIdx} className="px-4 py-3 align-top leading-relaxed">
+                            {renderInlineFormatting(cell)}
                           </td>
                         ))}
                       </tr>
@@ -450,9 +1127,9 @@ function MarkdownBlocks({
             blocks.push(
               <blockquote
                 key={`bq-${i}`}
-                className="border-l-2 border-zinc-300 dark:border-zinc-600 pl-3.5 text-sm text-[#52525b] dark:text-[#a1a1aa]"
+                className="rounded-xl border border-zinc-200 dark:border-[#2a2d3a] bg-zinc-50/85 dark:bg-[#151720] px-4 py-3 text-[14px] leading-relaxed text-[#3f3f46] dark:text-[#d4d4d8]"
               >
-                {renderInlineFormatting(trimmed.slice(2), onOpenProxyUrl)}
+                {renderInlineFormatting(trimmed.slice(2))}
               </blockquote>,
             );
             i++;
@@ -463,9 +1140,9 @@ function MarkdownBlocks({
             blocks.push(
               <h4
                 key={`h4-${i}`}
-                className="mt-2 text-sm sm:text-base font-semibold tracking-tight text-[#0f0f0f] dark:text-white"
+                className="mt-2.5 text-[15px] sm:text-base font-bold tracking-tight text-[#0f0f0f] dark:text-white"
               >
-                {renderInlineFormatting(trimmed.slice(4), onOpenProxyUrl)}
+                {renderInlineFormatting(trimmed.slice(4))}
               </h4>,
             );
             i++;
@@ -473,12 +1150,53 @@ function MarkdownBlocks({
           }
 
           if (trimmed.startsWith('## ')) {
+            const headingText = trimmed.slice(3).trim();
+            const isSummaryHeading = /^(結論|要点|まとめ)/.test(headingText);
+            if (isSummaryHeading) {
+              const summaryLines: string[] = [];
+              let j = i + 1;
+              while (j < lines.length) {
+                const nt = lines[j].trim();
+                if (!nt) {
+                  if (summaryLines.length > 0) break;
+                  j++;
+                  continue;
+                }
+                if (/^(?:#{1,4}\s|\||```|---|\*\*\*)/.test(nt)) break;
+                summaryLines.push(nt);
+                j++;
+                if (summaryLines.length >= 4) break;
+              }
+              if (summaryLines.length > 0) {
+                blocks.push(
+                  <div
+                    key={`sum-${i}`}
+                    className="rounded-2xl border border-blue-500/25 dark:border-blue-400/20 bg-blue-50/60 dark:bg-[#131929] px-4 py-3.5 flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center gap-2 text-xs font-bold tracking-wide text-blue-700 dark:text-sky-400">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                      <span>{headingText}</span>
+                    </div>
+                    <div className="flex flex-col gap-1.5 text-[15.5px] leading-[1.78] font-medium text-[#0f0f0f] dark:text-[#f4f4f5]">
+                      {summaryLines.map((sl, slIdx) => (
+                        <p key={slIdx} className="break-words">
+                          {renderInlineFormatting(sl.replace(/^[-*•]\s+/, ''))}
+                        </p>
+                      ))}
+                    </div>
+                  </div>,
+                );
+                i = j;
+                continue;
+              }
+            }
+
             blocks.push(
               <h3
                 key={`h3-${i}`}
-                className="mt-2.5 text-base sm:text-lg font-bold tracking-tight text-[#0f0f0f] dark:text-white"
+                className="mt-3 text-[17px] sm:text-[18px] font-bold tracking-tight text-[#0f0f0f] dark:text-white border-b border-zinc-200/70 dark:border-[#242632] pb-1.5"
               >
-                {renderInlineFormatting(trimmed.slice(3), onOpenProxyUrl)}
+                {renderInlineFormatting(headingText)}
               </h3>,
             );
             i++;
@@ -489,9 +1207,9 @@ function MarkdownBlocks({
             blocks.push(
               <h2
                 key={`h2-${i}`}
-                className="mt-2.5 text-lg sm:text-xl font-bold tracking-tight text-[#0f0f0f] dark:text-white"
+                className="mt-3 text-lg sm:text-xl font-bold tracking-tight text-[#0f0f0f] dark:text-white"
               >
-                {renderInlineFormatting(trimmed.slice(2), onOpenProxyUrl)}
+                {renderInlineFormatting(trimmed.slice(2))}
               </h2>,
             );
             i++;
@@ -500,10 +1218,10 @@ function MarkdownBlocks({
 
           if (/^[-*•]\s+/.test(trimmed)) {
             blocks.push(
-              <div key={`ul-${i}`} className="flex items-start gap-2.5 pl-1.5">
-                <span className="mt-2.5 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400 dark:bg-zinc-500" />
+              <div key={`ul-${i}`} className="flex items-start gap-2.5 pl-1">
+                <span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" />
                 <span className="flex-1 break-words">
-                  {renderInlineFormatting(trimmed.replace(/^[-*•]\s+/, ''), onOpenProxyUrl)}
+                  {renderInlineFormatting(trimmed.replace(/^[-*•]\s+/, ''))}
                 </span>
               </div>,
             );
@@ -512,14 +1230,14 @@ function MarkdownBlocks({
           }
 
           if (/^\d+\.\s+/.test(trimmed)) {
-            const m = trimmed.match(/^(\d+\.)\s+(.*)$/);
+            const m = trimmed.match(/^(\d+)\.\s+(.*)$/);
             blocks.push(
-              <div key={`ol-${i}`} className="flex items-start gap-2 pl-1">
-                <span className="font-mono text-xs font-semibold text-[#52525b] dark:text-[#9ca3af] mt-1 shrink-0 tabular-nums">
+              <div key={`ol-${i}`} className="flex items-start gap-2.5 pl-0.5">
+                <span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-600/12 dark:bg-blue-500/20 font-mono text-[11px] font-bold text-blue-700 dark:text-sky-400 tabular-nums">
                   {m?.[1]}
                 </span>
                 <span className="flex-1 break-words">
-                  {renderInlineFormatting(m?.[2] || trimmed, onOpenProxyUrl)}
+                  {renderInlineFormatting(m?.[2] || trimmed)}
                 </span>
               </div>,
             );
@@ -529,14 +1247,14 @@ function MarkdownBlocks({
 
           blocks.push(
             <p key={`p-${i}`} className="break-words whitespace-pre-wrap">
-              {renderInlineFormatting(line, onOpenProxyUrl)}
+              {renderInlineFormatting(line)}
             </p>,
           );
           i++;
         }
 
         return (
-          <div key={sIdx} className="flex flex-col gap-1.5">
+          <div key={sIdx} className="flex flex-col gap-2.5">
             {blocks}
           </div>
         );
@@ -545,7 +1263,7 @@ function MarkdownBlocks({
   );
 }
 
-export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
+export function AiChatView() {
   const [models, setModels] = useState<AiModelOption[]>(FALLBACK_MODELS);
   const [hasServerGeminiKey, setHasServerGeminiKey] = useState(true);
   const [workspaceTab, setWorkspaceTab] = useState<StudioWorkspaceTab>('chat');
@@ -564,6 +1282,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
   const [threadFilter, setThreadFilter] = useState('');
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [enableWebSearch, setEnableWebSearch] = useState(true);
+  const [visualPreset, setVisualPreset] = useState<VisualOutputPreset>('auto');
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -573,12 +1292,18 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
   // Multimodal attachments shared for Chat & Builder Studio
   const [attachments, setAttachments] = useState<AiAttachment[]>([]);
   const [msgAttachmentsMap, setMsgAttachmentsMap] = useState<Record<string, AiAttachment[]>>({});
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState('');
   const chatFileInputRef = useRef<HTMLInputElement | null>(null);
   const builderFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // AI Studio Site Builder state
+  // AI Studio Site & Full-Stack Builder state
   const [builderPrompt, setBuilderPrompt] = useState('');
   const [builderHtml, setBuilderHtml] = useState<string>(DEFAULT_BUILDER_HTML);
+  const [builderFiles, setBuilderFiles] = useState<AiBuilderFile[]>([
+    { path: 'index.html', language: 'html', content: DEFAULT_BUILDER_HTML },
+  ]);
+  const [activeBuilderFilePath, setActiveBuilderFilePath] = useState<string>('index.html');
   const [builderSummary, setBuilderSummary] = useState<string>('');
   const [builderMeta, setBuilderMeta] = useState<{ provider: string; elapsedMs: number } | null>(null);
   const [buildingSite, setBuildingSite] = useState(false);
@@ -589,7 +1314,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
   const [previewNonce, setPreviewNonce] = useState(0);
   const [copiedBuilderCode, setCopiedBuilderCode] = useState(false);
 
-  // GitHub Integration state (default: yaju114514810/YouTubeServerBeta)
+  // Real GitHub Integration state (default: yaju114514810/YouTubeServerBeta)
   const [ghRepoInput, setGhRepoInput] = useState(DEFAULT_GITHUB_REPO);
   const [ghBranchInput, setGhBranchInput] = useState('');
   const [ghPath, setGhPath] = useState('');
@@ -598,10 +1323,17 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
   const [ghError, setGhError] = useState<string | null>(null);
   const [ghContextFiles, setGhContextFiles] = useState<{ path: string; content: string }[]>([]);
   const [ghPushPath, setGhPushPath] = useState('index.html');
-  const [ghPushMessage, setGhPushMessage] = useState('Update site via YAJU AI Studio');
+  const [ghPushMessage, setGhPushMessage] = useState('Update project via 寿司AI Studio');
   const [ghPushToken, setGhPushToken] = useState('');
+  const [ghAuthLoading, setGhAuthLoading] = useState(false);
+  const [ghUser, setGhUser] = useState<{ login: string; name?: string; avatarUrl?: string } | null>(null);
+  const [ghUserRepos, setGhUserRepos] = useState<GitHubUserRepoSummary[]>([]);
+  const [showCreateRepo, setShowCreateRepo] = useState(false);
+  const [newRepoName, setNewRepoName] = useState('');
+  const [newRepoPrivate, setNewRepoPrivate] = useState(false);
+  const [ghCreatingRepo, setGhCreatingRepo] = useState(false);
   const [ghPushing, setGhPushing] = useState(false);
-  const [ghPushResult, setGhPushResult] = useState<{ url: string; sha: string } | null>(null);
+  const [ghPushResult, setGhPushResult] = useState<{ url: string; sha: string; note?: string } | null>(null);
 
   const scrollBottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -760,6 +1492,16 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
       updatedAt: Date.now(),
     }));
 
+    const activePresetOpt = VISUAL_PRESET_OPTIONS.find((p) => p.id === visualPreset);
+    const requestMessages =
+      activePresetOpt?.suffix && baseMessages.length > 0
+        ? baseMessages.map((m, idx) =>
+            idx === baseMessages.length - 1 && m.role === 'user'
+              ? { role: m.role, content: `${m.content}${activePresetOpt.suffix}` }
+              : { role: m.role, content: m.content },
+          )
+        : baseMessages.map((m) => ({ role: m.role, content: m.content }));
+
     setSending(true);
     try {
       const res = await fetch('/api/ai/chat', {
@@ -770,13 +1512,10 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
           modelId: activeModelMeta?.id || activeThread.modelId,
           enableWebSearch,
           attachments: attachedForTurn && attachedForTurn.length > 0 ? attachedForTurn : undefined,
-          messages: baseMessages.slice(-14).map((m) => ({
-            role: m.role,
-            content: m.content,
-          })),
+          messages: requestMessages.slice(-14),
         }),
       });
-      const data = (await res.json()) as AiChatResponse;
+      const data = await safeResponseJson<AiChatResponse>(res);
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `AI応答エラー (${res.status})`);
       }
@@ -787,8 +1526,8 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
         content: data.reply,
         createdAt: Date.now(),
         modelUsed: data.providerLabel,
-        citations: data.citations,
         elapsedMs: data.elapsedMs,
+        sitesAnalyzed: data.sitesAnalyzed,
       };
       updateActiveThread((t) => ({
         ...t,
@@ -842,6 +1581,29 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
     await sendConversation(truncated, undefined, attachedForTurn);
   };
 
+  const handleResendUserMessage = async (userIndex: number) => {
+    if (!activeThread || sending) return;
+    const targetMsg = activeThread.messages[userIndex];
+    if (!targetMsg || targetMsg.role !== 'user') return;
+    const truncated = activeThread.messages.slice(0, userIndex + 1);
+    const attachedForTurn = targetMsg.id ? msgAttachmentsMap[targetMsg.id] : undefined;
+    await sendConversation(truncated, undefined, attachedForTurn);
+  };
+
+  const handleSaveEditAndResend = async (userIndex: number) => {
+    if (!activeThread || sending) return;
+    const trimmed = editingDraft.trim();
+    if (!trimmed) return;
+    const targetMsg = activeThread.messages[userIndex];
+    if (!targetMsg || targetMsg.role !== 'user') return;
+    const updatedMsg: AiChatMessage = { ...targetMsg, content: trimmed };
+    const truncated = [...activeThread.messages.slice(0, userIndex), updatedMsg];
+    const attachedForTurn = targetMsg.id ? msgAttachmentsMap[targetMsg.id] : undefined;
+    setEditingMsgId(null);
+    setEditingDraft('');
+    await sendConversation(truncated, undefined, attachedForTurn);
+  };
+
   const handleCopyCode = (key: string, code: string) => {
     navigator.clipboard.writeText(code);
     setCopiedCodeKey(key);
@@ -854,7 +1616,24 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
     window.setTimeout(() => setCopiedMsgId(null), 1600);
   };
 
-  // --- AI Studio Builder Handlers ---
+  const activeBuilderFile = useMemo(() => {
+    return (
+      builderFiles.find((f) => f.path === activeBuilderFilePath) ||
+      builderFiles[0] || { path: 'index.html', language: 'html', content: builderHtml }
+    );
+  }, [builderFiles, activeBuilderFilePath, builderHtml]);
+
+  const updateActiveBuilderFileContent = (newContent: string) => {
+    const targetPath = activeBuilderFile.path;
+    setBuilderFiles((prev) =>
+      prev.map((f) => (f.path === targetPath ? { ...f, content: newContent } : f)),
+    );
+    if (targetPath.toLowerCase().endsWith('.html')) {
+      setBuilderHtml(newContent);
+    }
+  };
+
+  // --- AI Studio Builder Handlers (HTML + Node.js/Express) ---
   const handleBuildSite = async (overridePrompt?: string) => {
     const promptText = (overridePrompt ?? builderPrompt).trim();
     if (!promptText || buildingSite) return;
@@ -868,8 +1647,11 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
         body: JSON.stringify({
           prompt: promptText,
           mode: activeMode,
-          modelId: activeModelMeta?.id || (activeMode === 'api' ? 'gemini-4-neon' : 'llm7-kimi-code'),
+          modelId: activeModelMeta?.id || (activeMode === 'api' ? 'yaju-api-ultra' : 'yaju-code-architect'),
           currentHtml: iterateOnCurrent ? builderHtml : undefined,
+          currentFiles: iterateOnCurrent
+            ? builderFiles.map((f) => ({ path: f.path, content: f.content }))
+            : undefined,
           attachments: attachments.length > 0 ? attachments : undefined,
           githubContext:
             ghContextFiles.length > 0
@@ -878,10 +1660,16 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
           enableWebSearch,
         }),
       });
-      const data = (await res.json()) as AiBuilderResponse;
+      const data = await safeResponseJson<AiBuilderResponse>(res);
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || `サイト生成エラー (${res.status})`);
+        throw new Error(data.error || `コード生成エラー (${res.status})`);
       }
+      const nextFiles =
+        Array.isArray(data.files) && data.files.length > 0
+          ? data.files
+          : [{ path: 'index.html', language: 'html', content: data.previewHtml }];
+      setBuilderFiles(nextFiles);
+      setActiveBuilderFilePath(nextFiles[0].path);
       setBuilderHtml(data.previewHtml);
       setBuilderSummary(data.summary);
       setBuilderMeta({ provider: data.providerLabel, elapsedMs: data.elapsedMs });
@@ -889,41 +1677,64 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
       setBuilderRightTab('preview');
       setPreviewNonce((n) => n + 1);
     } catch (err) {
-      setBuilderError(err instanceof Error ? err.message : 'サイト生成に失敗しました');
+      setBuilderError(err instanceof Error ? err.message : 'サイト・サーバーコード生成に失敗しました');
     } finally {
       setBuildingSite(false);
     }
   };
 
-  const handleDownloadBuilderHtml = () => {
-    const blob = new Blob([builderHtml], { type: 'text/html;charset=utf-8' });
+  const handleDownloadActiveFile = () => {
+    const f = activeBuilderFile;
+    const blob = new Blob([f.content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'sushitube-ai-studio-site.html';
+    a.download = f.path.split('/').pop() || 'project-file.txt';
     document.body.appendChild(a);
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
 
-  // --- GitHub Sync Handlers ---
-  const loadGitHubPath = async (targetPath = ghPath) => {
-    const repo = ghRepoInput.trim() || DEFAULT_GITHUB_REPO;
+  const handleDownloadAllFilesJson = () => {
+    const bundle = JSON.stringify({ files: builderFiles }, null, 2);
+    const blob = new Blob([bundle], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'sushi-studio-project-files.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
+  // --- Real GitHub Sync Handlers ---
+  const loadGitHubPath = async (
+    targetPath = ghPath,
+    repoOverride?: string,
+    branchOverride?: string,
+  ) => {
+    const repo = (repoOverride ?? ghRepoInput).trim() || DEFAULT_GITHUB_REPO;
+    const branch = (branchOverride ?? ghBranchInput).trim();
     setGhLoading(true);
     setGhError(null);
     setGhPushResult(null);
     try {
       const qs = new URLSearchParams({ repo, path: targetPath });
-      if (ghBranchInput.trim()) qs.set('branch', ghBranchInput.trim());
-      const res = await fetch(`/api/github/repo?${qs.toString()}`);
-      const data = (await res.json()) as GitHubRepoResponse;
+      if (branch) qs.set('branch', branch);
+      const headers: Record<string, string> = {};
+      if (ghPushToken.trim()) {
+        headers['x-github-token'] = ghPushToken.trim();
+      }
+      const res = await fetch(`/api/github/repo?${qs.toString()}`, { headers });
+      const data = await safeResponseJson<GitHubRepoResponse>(res);
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `GitHub取得失敗 (${res.status})`);
       }
       setGhData(data);
       setGhPath(targetPath);
-      if (data.branch && !ghBranchInput) setGhBranchInput(data.branch);
+      if (data.branch && !branchOverride && !ghBranchInput) setGhBranchInput(data.branch);
     } catch (err) {
       setGhError(err instanceof Error ? err.message : 'GitHub接続エラー');
     } finally {
@@ -938,13 +1749,92 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceTab, builderRightTab]);
 
+  const handleGitHubLogin = async () => {
+    const token = ghPushToken.trim();
+    if (!token || ghAuthLoading) return;
+    setGhAuthLoading(true);
+    setGhError(null);
+    try {
+      const res = await fetch('/api/github/user', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await safeResponseJson<GitHubUserResponse>(res);
+      if (!res.ok || !data.ok || !data.login) {
+        throw new Error(data.error || `GitHubログインエラー (${res.status})`);
+      }
+      setGhUser({ login: data.login, name: data.name, avatarUrl: data.avatarUrl });
+      setGhUserRepos(Array.isArray(data.repos) ? data.repos : []);
+    } catch (err) {
+      setGhError(err instanceof Error ? err.message : 'GitHubログインに失敗しました');
+    } finally {
+      setGhAuthLoading(false);
+    }
+  };
+
+  const handleCreateGitHubRepo = async () => {
+    const token = ghPushToken.trim();
+    const name = newRepoName.trim();
+    if (!token || !name || ghCreatingRepo) return;
+    setGhCreatingRepo(true);
+    setGhError(null);
+    try {
+      const res = await fetch('/api/github/create-repo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token,
+          name,
+          isPrivate: newRepoPrivate,
+          description: 'Created from SushiTube AI Studio',
+        }),
+      });
+      const data = await safeResponseJson<{
+        ok: boolean;
+        repo?: string;
+        defaultBranch?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok || !data.repo) {
+        throw new Error(data.error || `リポジトリ作成エラー (${res.status})`);
+      }
+      setGhRepoInput(data.repo);
+      setGhBranchInput(data.defaultBranch || 'main');
+      setShowCreateRepo(false);
+      setNewRepoName('');
+      await handleGitHubLogin();
+      await loadGitHubPath('', data.repo, data.defaultBranch || 'main');
+    } catch (err) {
+      setGhError(err instanceof Error ? err.message : 'リポジトリ作成に失敗しました');
+    } finally {
+      setGhCreatingRepo(false);
+    }
+  };
+
   const handleAddGhFileToContext = () => {
     if (!ghData?.fileContent) return;
     const fc = ghData.fileContent;
     setGhContextFiles((prev) => {
       const filtered = prev.filter((x) => x.path !== fc.path);
-      return [...filtered, { path: fc.path, content: fc.content }].slice(0, 4);
+      return [...filtered, { path: fc.path, content: fc.content }].slice(0, 6);
     });
+  };
+
+  const handleImportGhFileToEditor = () => {
+    if (!ghData?.fileContent) return;
+    const fc = ghData.fileContent;
+    const ext = fc.path.split('.').pop()?.toLowerCase() || 'text';
+    const lang = ext === 'ts' ? 'typescript' : ext === 'js' ? 'javascript' : ext;
+    setBuilderFiles((prev) => {
+      const exists = prev.some((f) => f.path === fc.path);
+      return exists
+        ? prev.map((f) => (f.path === fc.path ? { ...f, content: fc.content } : f))
+        : [...prev, { path: fc.path, language: lang, content: fc.content }];
+    });
+    setActiveBuilderFilePath(fc.path);
+    if (fc.path.toLowerCase().endsWith('.html')) {
+      setBuilderHtml(fc.content);
+    }
+    setBuilderRightTab('code');
   };
 
   const handlePushToGitHub = async () => {
@@ -953,30 +1843,70 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
     setGhError(null);
     setGhPushResult(null);
     try {
+      const targetFile = activeBuilderFile;
       const res = await fetch('/api/github/push', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           repo: ghRepoInput.trim() || DEFAULT_GITHUB_REPO,
           branch: ghBranchInput.trim() || 'main',
-          path: ghPushPath.trim() || 'index.html',
-          content: builderHtml,
-          message: ghPushMessage.trim() || 'Update via YAJU AI Studio',
+          path: ghPushPath.trim() || targetFile.path || 'index.html',
+          content: targetFile.content,
+          message: ghPushMessage.trim() || 'Update via 寿司AI Studio',
           token: ghPushToken.trim(),
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeResponseJson<{
         ok: boolean;
         htmlUrl?: string;
         commitSha?: string;
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `GitHub Pushエラー (${res.status})`);
       }
-      setGhPushResult({ url: data.htmlUrl || '', sha: data.commitSha || '' });
+      setGhPushResult({ url: data.htmlUrl || '', sha: data.commitSha || '', note: '1ファイルをPushしました' });
     } catch (err) {
       setGhError(err instanceof Error ? err.message : 'GitHub Pushに失敗しました');
+    } finally {
+      setGhPushing(false);
+    }
+  };
+
+  const handlePushBatchToGitHub = async () => {
+    if (ghPushing || builderFiles.length === 0) return;
+    setGhPushing(true);
+    setGhError(null);
+    setGhPushResult(null);
+    try {
+      const res = await fetch('/api/github/push-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repo: ghRepoInput.trim() || DEFAULT_GITHUB_REPO,
+          branch: ghBranchInput.trim() || 'main',
+          files: builderFiles.map((f) => ({ path: f.path, content: f.content })),
+          message: ghPushMessage.trim() || 'Update project files via 寿司AI Studio',
+          token: ghPushToken.trim(),
+        }),
+      });
+      const data = await safeResponseJson<{
+        ok: boolean;
+        pushedCount?: number;
+        repoUrl?: string;
+        results?: { path: string; commitSha: string }[];
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `GitHub 一括Pushエラー (${res.status})`);
+      }
+      setGhPushResult({
+        url: data.repoUrl || '',
+        sha: data.results?.[0]?.commitSha || 'batch',
+        note: `${data.pushedCount || builderFiles.length}ファイルを一括Pushしました`,
+      });
+    } catch (err) {
+      setGhError(err instanceof Error ? err.message : 'GitHub 一括Pushに失敗しました');
     } finally {
       setGhPushing(false);
     }
@@ -987,10 +1917,10 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
       <div className="flex items-center justify-between px-3.5 py-3 border-b border-zinc-200 dark:border-[#232329]">
         <div className="flex items-center gap-2.5">
           <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#0f0f0f] dark:bg-white text-white dark:text-[#0f0f0f] font-display text-xs font-bold">
-            Y
+            寿
           </div>
           <span className="font-display text-sm font-bold tracking-tight text-[#0f0f0f] dark:text-white">
-            YAJU &amp; AI
+            寿司AI
           </span>
         </div>
 
@@ -1093,7 +2023,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
       </div>
 
       <div className="border-t border-zinc-200 dark:border-[#232329] px-3.5 py-2.5 text-[11px] text-[#71717a] flex items-center justify-between">
-        <span>YAJU &amp; AI Studio</span>
+        <span>寿司AI Studio</span>
         <span className="font-mono">v2.0</span>
       </div>
     </div>
@@ -1226,7 +2156,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                 <div className="kuro-scroll absolute left-0 top-[calc(100%+6px)] z-50 max-h-[70vh] w-[320px] sm:w-[380px] overflow-y-auto rounded-2xl border border-zinc-200 dark:border-[#2a2a32] bg-white dark:bg-[#17171c] p-2 shadow-2xl">
                   <div className="px-2.5 py-1.5 text-[11px] font-semibold text-[#71717a] flex items-center gap-1.5">
                     <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                    <span>APIなし (YAJU &amp; AI · 無料マルチソース推論)</span>
+                    <span>APIなし (寿司AI · 無料マルチソース推論)</span>
                   </div>
                   <div className="flex flex-col gap-0.5 mb-2">
                     {noApiModels.map((m) => {
@@ -1261,7 +2191,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                   <div className="border-t border-zinc-200 dark:border-[#25252d] pt-2 px-2.5 py-1.5 text-[11px] font-semibold text-[#71717a] flex items-center justify-between">
                     <span className="flex items-center gap-1.5">
                       <KeyRound className="h-3.5 w-3.5" />
-                      <span>APIあり (Gemini Server API)</span>
+                      <span>APIあり (寿司AI 専用推論)</span>
                     </span>
                     {!hasServerGeminiKey && (
                       <span className="text-[10px] text-amber-600 dark:text-amber-400">
@@ -1366,12 +2296,15 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
             <div className="kuro-scroll flex-1 overflow-y-auto px-4 sm:px-6">
               {!activeThread || activeThread.messages.length === 0 ? (
                 <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center gap-7 py-8">
-                  <div className="flex flex-col items-center gap-2 text-center">
+                  <div className="flex flex-col items-center gap-2.5 text-center">
+                    <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl border border-blue-500/25 bg-blue-500/10 text-blue-600 dark:text-sky-400">
+                      <Sparkles className="h-5 w-5" />
+                    </div>
                     <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0f0f0f] dark:text-white">
-                      YAJU &amp; AI
+                      寿司AI
                     </h1>
-                    <p className="max-w-lg text-sm text-[#52525b] dark:text-[#a1a1aa]">
-                      Wikipedia日英・Web検索・Qiita・Zenn・MDN・GitHub・StackOverflow・arXivを並列解析。画像・ソースコードの読み込みや、上部の「サイト制作スタジオ」でのアプリ構築にも対応しています。
+                    <p className="max-w-lg text-[14px] leading-relaxed text-[#52525b] dark:text-[#a1a1aa]">
+                      論理的な要点整理・図解フロー・SVGイラスト・比較表を組み合わせて、知りたい答えをひと目で分かる形にまとめます。
                     </p>
                   </div>
 
@@ -1383,16 +2316,16 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                           key={card.title}
                           type="button"
                           onClick={() => handleSend(card.prompt)}
-                          className="group flex flex-col gap-1.5 rounded-xl border border-zinc-200 dark:border-[#25252d] bg-white dark:bg-[#141418] p-4 text-left hover:border-zinc-400 dark:hover:border-[#3e3e4a] transition-colors"
+                          className="group flex flex-col gap-1.5 rounded-2xl border border-zinc-200 dark:border-[#25252d] bg-white dark:bg-[#141418] p-4 text-left hover:border-blue-500/50 dark:hover:border-blue-400/40 transition-colors"
                         >
                           <div className="flex items-center gap-2 text-xs font-medium text-[#71717a]">
                             <Icon className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
                             <span>{card.category}</span>
                           </div>
-                          <span className="text-sm font-semibold text-[#0f0f0f] dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                          <span className="text-[14px] font-bold text-[#0f0f0f] dark:text-white group-hover:text-blue-600 dark:group-hover:text-sky-400 transition-colors leading-snug">
                             {card.title}
                           </span>
-                          <span className="text-xs text-[#52525b] dark:text-[#9ca3af] line-clamp-2">
+                          <span className="text-xs leading-relaxed text-[#52525b] dark:text-[#9ca3af] line-clamp-2">
                             {card.prompt}
                           </span>
                         </button>
@@ -1401,13 +2334,14 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                   </div>
                 </div>
               ) : (
-                <div className="mx-auto flex max-w-3xl flex-col gap-7 py-6 sm:py-8">
+                <div className="mx-auto flex max-w-3xl flex-col gap-8 py-6 sm:py-8">
                   {activeThread.messages.map((msg, msgIdx) => {
                     const isUser = msg.role === 'user';
                     const turnAtts = msg.id ? msgAttachmentsMap[msg.id] : undefined;
                     if (isUser) {
+                      const isEditing = editingMsgId === (msg.id || String(msgIdx));
                       return (
-                        <div key={msg.id || msgIdx} className="flex flex-col items-end gap-2">
+                        <div key={msg.id || msgIdx} className="group flex flex-col items-end gap-1.5">
                           {turnAtts && turnAtts.length > 0 && (
                             <div className="flex flex-wrap justify-end gap-2 max-w-[82%]">
                               {turnAtts.map((att: AiAttachment) =>
@@ -1430,23 +2364,84 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                               )}
                             </div>
                           )}
-                          <div className="max-w-[82%] rounded-2xl bg-[#f4f4f5] dark:bg-[#1e1e24] px-4 py-3 text-[15px] leading-relaxed text-[#0f0f0f] dark:text-white whitespace-pre-wrap break-words">
-                            {msg.content}
-                          </div>
+
+                          {isEditing ? (
+                            <div className="w-full max-w-[85%] rounded-2xl border border-blue-500 bg-white dark:bg-[#17171d] p-3 flex flex-col gap-2">
+                              <textarea
+                                rows={3}
+                                value={editingDraft}
+                                onChange={(e) => setEditingDraft(e.target.value)}
+                                className="w-full resize-none bg-transparent text-[15px] text-[#0f0f0f] dark:text-white focus:outline-none"
+                              />
+                              <div className="flex items-center justify-end gap-2 text-xs">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingMsgId(null);
+                                    setEditingDraft('');
+                                  }}
+                                  className="rounded-lg border border-zinc-200 dark:border-[#2e2e36] px-3 py-1.5 font-medium text-[#52525b] dark:text-[#a1a1aa]"
+                                >
+                                  キャンセル
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!editingDraft.trim() || sending}
+                                  onClick={() => handleSaveEditAndResend(msgIdx)}
+                                  className="rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                >
+                                  保存して再送信
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="max-w-[82%] rounded-2xl bg-[#f4f4f5] dark:bg-[#1c1d24] px-4 py-3 text-[15px] leading-relaxed text-[#0f0f0f] dark:text-white whitespace-pre-wrap break-words">
+                                {msg.content}
+                              </div>
+                              <div className="flex items-center gap-1 text-[11px] text-[#71717a] opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                                <button
+                                  type="button"
+                                  disabled={sending}
+                                  onClick={() => handleResendUserMessage(msgIdx)}
+                                  className="inline-flex min-h-[26px] items-center gap-1 rounded-md px-2 py-0.5 hover:bg-zinc-100 dark:hover:bg-[#1a1a20] hover:text-[#0f0f0f] dark:hover:text-white disabled:opacity-40"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  <span>再送信</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={sending}
+                                  onClick={() => {
+                                    setEditingMsgId(msg.id || String(msgIdx));
+                                    setEditingDraft(msg.content);
+                                  }}
+                                  className="inline-flex min-h-[26px] items-center gap-1 rounded-md px-2 py-0.5 hover:bg-zinc-100 dark:hover:bg-[#1a1a20] hover:text-[#0f0f0f] dark:hover:text-white disabled:opacity-40"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                  <span>編集して再送信</span>
+                                </button>
+                              </div>
+                            </>
+                          )}
                         </div>
                       );
                     }
 
+                    const { bodyContent: replyBody, suggestions: followUps } =
+                      extractSuggestionsFromReply(msg.content);
+                    const isLastAssistant = msgIdx === activeThread.messages.length - 1;
+
                     return (
                       <article key={msg.id} className="flex items-start gap-3.5">
-                        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-200 dark:border-[#2e2e36] bg-zinc-50 dark:bg-[#17171c] font-display text-xs font-bold text-[#0f0f0f] dark:text-white">
-                          Y
+                        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-blue-500/25 bg-blue-500/10 text-blue-600 dark:text-sky-400">
+                          <Sparkles className="h-3.5 w-3.5" />
                         </div>
 
                         <div className="flex flex-1 min-w-0 flex-col gap-3">
                           <div className="flex flex-wrap items-center gap-2 text-xs text-[#71717a]">
-                            <span className="font-medium text-[#0f0f0f] dark:text-[#e4e4e7]">
-                              {msg.modelUsed || activeModelMeta?.name}
+                            <span className="font-semibold text-[#0f0f0f] dark:text-[#e4e4e7]">
+                              {normalizeModelUsedLabel(msg.modelUsed) || activeModelMeta?.name}
                             </span>
                             {msg.elapsedMs !== undefined && (
                               <span className="font-mono text-[11px] tabular-nums">
@@ -1456,32 +2451,22 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                           </div>
 
                           <MarkdownBlocks
-                            content={msg.content}
+                            content={replyBody}
                             onCopyCode={handleCopyCode}
                             copiedCodeKey={copiedCodeKey}
-                            onOpenProxyUrl={onOpenProxyUrl}
                           />
 
-                          {msg.citations && msg.citations.length > 0 && (
+                          {isLastAssistant && followUps.length > 0 && !sending && (
                             <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                              <span className="text-[11px] font-medium text-[#71717a] mr-1">
-                                出典:
-                              </span>
-                              {msg.citations.slice(0, 6).map((cit, cIdx) => (
+                              {followUps.map((sug, sugIdx) => (
                                 <button
-                                  key={`${cit.url}-${cIdx}`}
+                                  key={sugIdx}
                                   type="button"
-                                  onClick={() =>
-                                    onOpenProxyUrl
-                                      ? onOpenProxyUrl(cit.url)
-                                      : window.open(cit.url, '_blank', 'noopener,noreferrer')
-                                  }
-                                  className="inline-flex max-w-[230px] items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-[#27272e] bg-zinc-50 dark:bg-[#15151a] px-2.5 py-1 text-[11px] text-[#52525b] dark:text-[#a1a1aa] hover:border-blue-500/50 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                                  onClick={() => handleSend(sug)}
+                                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-[#2a2d3a] bg-zinc-50 dark:bg-[#151720] px-3 py-1.5 text-xs font-medium text-[#27272a] dark:text-[#d4d4d8] hover:border-blue-500/50 hover:text-blue-600 dark:hover:text-sky-400 transition-colors text-left"
                                 >
-                                  <span className="font-mono text-[10px] opacity-70">
-                                    [{cIdx + 1}]
-                                  </span>
-                                  <span className="truncate">{cit.title || cit.url}</span>
+                                  <ArrowRight className="h-3 w-3 shrink-0 text-blue-500" />
+                                  <span>{sug}</span>
                                 </button>
                               ))}
                             </div>
@@ -1490,7 +2475,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                           <div className="flex items-center gap-1 pt-0.5 text-xs text-[#71717a]">
                             <button
                               type="button"
-                              onClick={() => handleCopyMessage(msg.id || String(msgIdx), msg.content)}
+                              onClick={() => handleCopyMessage(msg.id || String(msgIdx), replyBody)}
                               className="inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2 py-1 hover:bg-zinc-100 dark:hover:bg-[#1a1a20] hover:text-[#0f0f0f] dark:hover:text-white transition-colors"
                             >
                               {copiedMsgId === (msg.id || String(msgIdx)) ? (
@@ -1524,15 +2509,16 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
 
                   {sending && (
                     <div className="flex items-start gap-3.5">
-                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-200 dark:border-[#2e2e36] bg-zinc-50 dark:bg-[#17171c] font-display text-xs font-bold text-[#0f0f0f] dark:text-white">
-                        Y
+                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-sky-400">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       </div>
-                      <div className="flex flex-1 flex-col gap-2 py-1">
+                      <div className="flex flex-1 flex-col gap-2.5 py-1">
                         <span className="text-xs font-medium text-[#71717a]">
-                          {activeModelMeta?.name} がマルチソース解析＆回答生成中...
+                          {activeModelMeta?.name} が論理推論＆図解を作成中...
                         </span>
-                        <div className="h-3 w-3/4 rounded bg-zinc-200 dark:bg-[#222229] animate-pulse" />
-                        <div className="h-3 w-1/2 rounded bg-zinc-200 dark:bg-[#222229] animate-pulse" />
+                        <div className="h-14 w-full rounded-2xl bg-zinc-100 dark:bg-[#171923] animate-pulse" />
+                        <div className="h-3.5 w-3/4 rounded bg-zinc-200 dark:bg-[#222430] animate-pulse" />
+                        <div className="h-3.5 w-1/2 rounded bg-zinc-200 dark:bg-[#222430] animate-pulse" />
                       </div>
                     </div>
                   )}
@@ -1581,13 +2567,13 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                   className="max-h-[180px] min-h-[38px] w-full resize-none bg-transparent text-[15px] leading-relaxed text-[#0f0f0f] dark:text-white placeholder:text-[#71717a] focus:outline-none"
                 />
 
-                <div className="flex items-center justify-between gap-2 pt-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                     <input
                       ref={chatFileInputRef}
                       type="file"
                       multiple
-                      accept="image/*,.txt,.md,.json,.js,.ts,.tsx,.jsx,.html,.css,.py,.csv,.xml,.yaml,.yml,.sql"
+                      accept="image/*,.pdf,.txt,.md,.json,.js,.ts,.tsx,.jsx,.html,.css,.py,.csv,.xml,.yaml,.yml,.sql,.log"
                       className="hidden"
                       onChange={async (e) => {
                         await handleFilesSelected(e.target.files);
@@ -1604,9 +2590,34 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                       <span className="hidden sm:inline">画像 / ファイル</span>
                     </button>
 
-                    <span className="text-[11px] text-[#71717a] truncate">
-                      {activeModelMeta?.name} ·{' '}
-                      {enableWebSearch ? '並列Web検索' : 'オフライン推論'}
+                    <div className="flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#2b2d38] bg-white/80 dark:bg-[#1a1b22] p-0.5">
+                      {VISUAL_PRESET_OPTIONS.map((opt) => {
+                        const active = visualPreset === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setVisualPreset(opt.id)}
+                            className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                              active
+                                ? 'bg-blue-600 text-white'
+                                : 'text-[#52525b] dark:text-[#a1a1aa] hover:text-[#0f0f0f] dark:hover:text-white'
+                            }`}
+                          >
+                            {opt.id === 'auto'
+                              ? '標準'
+                              : opt.id === 'diagram'
+                                ? '図解重視'
+                                : opt.id === 'table'
+                                  ? '比較表'
+                                  : '手順'}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <span className="hidden md:inline text-[11px] text-[#71717a] truncate">
+                      {enableWebSearch ? '最新情報検索ON' : '推論のみ'}
                     </span>
                   </div>
 
@@ -1634,7 +2645,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                     <span>AI サイト＆アプリ自動制作スタジオ</span>
                   </h2>
                   <p className="text-xs text-[#606060] dark:text-[#a1a1aa]">
-                    要件を書くだけでTailwind + JavaScriptの単体HTMLアプリを自動構築し、右側で即ライブ動作確認＆GitHub連携できます。
+                    要件を書くだけで HTML5 / Tailwind CSS / Node.js Express サーバーコードを自動生成し、右側で即プレビュー＆コード編集＆GitHubへ実Pushできます。
                   </p>
                 </div>
 
@@ -1651,6 +2662,27 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                     </button>
                   ))}
                 </div>
+
+                {/* Generated Files Summary */}
+                {builderFiles.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-[#52525b] dark:text-[#a1a1aa]">
+                    <Files className="h-3.5 w-3.5 text-blue-500 shrink-0" />
+                    <span>生成ファイル ({builderFiles.length}):</span>
+                    {builderFiles.map((bf) => (
+                      <button
+                        key={bf.path}
+                        type="button"
+                        onClick={() => {
+                          setActiveBuilderFilePath(bf.path);
+                          setBuilderRightTab('code');
+                        }}
+                        className="rounded border border-zinc-200 dark:border-[#2a2a32] bg-white dark:bg-[#17171c] px-2 py-0.5 hover:border-blue-500"
+                      >
+                        {bf.path}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {/* Build Output Summary */}
                 {builderSummary && (
@@ -1681,7 +2713,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                     className="h-4 w-4 rounded accent-blue-600"
                   />
                   <span className="font-medium text-[#0f0f0f] dark:text-[#e4e4e7]">
-                    現在のプレビューHTMLをベースに機能追加・デザイン修正する
+                    現在のスタジオコード ({builderFiles.length}ファイル) をベースに機能追加・修正する
                   </span>
                 </label>
               </div>
@@ -1701,7 +2733,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                       void handleBuildSite();
                     }
                   }}
-                  placeholder="作りたいサイトやアプリ、変更指示を入力... (Ctrl+Enter でビルド)"
+                  placeholder="作りたいサイト、Webアプリ、Node.jsサーバーの仕様を入力... (Ctrl+Enter でビルド)"
                   className="w-full resize-none rounded-xl border border-zinc-200 dark:border-[#2c2c35] bg-[#f8f9fa] dark:bg-[#0e0e11] p-3 text-sm text-[#0f0f0f] dark:text-white placeholder:text-[#71717a] focus:border-blue-500 focus:outline-none"
                 />
 
@@ -1711,7 +2743,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                       ref={builderFileInputRef}
                       type="file"
                       multiple
-                      accept="image/*,.txt,.md,.json,.js,.ts,.tsx,.jsx,.html,.css,.py,.csv,.xml,.yaml,.yml,.sql"
+                      accept="image/*,.pdf,.txt,.md,.json,.js,.ts,.tsx,.jsx,.html,.css,.py,.csv,.xml,.yaml,.yml,.sql"
                       className="hidden"
                       onChange={async (e) => {
                         await handleFilesSelected(e.target.files);
@@ -1751,7 +2783,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                     ) : (
                       <>
                         <Sparkles className="h-3.5 w-3.5" />
-                        <span>{iterateOnCurrent ? '改良ビルド' : 'サイト生成'}</span>
+                        <span>{iterateOnCurrent ? '改良ビルド' : 'サイト/コード生成'}</span>
                       </>
                     )}
                   </button>
@@ -1759,7 +2791,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
               </div>
             </div>
 
-            {/* Right Column: Live Preview / HTML Code / GitHub Sync */}
+            {/* Right Column: Live Preview / Multi-File Code Editor / Real GitHub Sync */}
             <div className="lg:col-span-7 flex flex-1 min-h-0 flex-col bg-zinc-100 dark:bg-[#0b0b0e]">
               {/* Right Top Toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 dark:border-[#232329] bg-white dark:bg-[#131317] px-3 py-2 text-xs">
@@ -1767,7 +2799,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                   <button
                     type="button"
                     onClick={() => setBuilderRightTab('preview')}
-                    className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 font-semibold transition-colors ${
+                    className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
                       builderRightTab === 'preview'
                         ? 'bg-zinc-900 dark:bg-white text-white dark:text-black'
                         : 'text-[#52525b] dark:text-[#a1a1aa] hover:bg-zinc-100 dark:hover:bg-[#1f1f26]'
@@ -1779,19 +2811,19 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                   <button
                     type="button"
                     onClick={() => setBuilderRightTab('code')}
-                    className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 font-semibold transition-colors ${
+                    className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
                       builderRightTab === 'code'
                         ? 'bg-zinc-900 dark:bg-white text-white dark:text-black'
                         : 'text-[#52525b] dark:text-[#a1a1aa] hover:bg-zinc-100 dark:hover:bg-[#1f1f26]'
                     }`}
                   >
                     <Code2 className="h-3.5 w-3.5" />
-                    <span>HTMLコード</span>
+                    <span>コード ({builderFiles.length})</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setBuilderRightTab('github')}
-                    className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 font-semibold transition-colors ${
+                    className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
                       builderRightTab === 'github'
                         ? 'bg-purple-600 text-white'
                         : 'text-[#52525b] dark:text-[#a1a1aa] hover:bg-zinc-100 dark:hover:bg-[#1f1f26]'
@@ -1854,12 +2886,24 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
 
                   <button
                     type="button"
-                    onClick={handleDownloadBuilderHtml}
-                    className="flex h-8 items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#2e2e36] bg-white dark:bg-[#1c1c23] px-2.5 font-semibold hover:bg-zinc-50 dark:hover:bg-[#26262f]"
+                    onClick={handleDownloadActiveFile}
+                    className="flex h-8 items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#2e2e36] bg-white dark:bg-[#1c1c23] px-2.5 font-semibold hover:bg-zinc-50 dark:hover:bg-[#26262f] whitespace-nowrap"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    <span>HTML保存</span>
+                    <span>保存 ({activeBuilderFile.path.split('/').pop()})</span>
                   </button>
+
+                  {builderFiles.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadAllFilesJson}
+                      title="全ファイルをJSON形式で一括保存"
+                      className="flex h-8 items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#2e2e36] bg-white dark:bg-[#1c1c23] px-2.5 font-semibold hover:bg-zinc-50 dark:hover:bg-[#26262f] whitespace-nowrap"
+                    >
+                      <Files className="h-3.5 w-3.5" />
+                      <span>一括保存</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1888,16 +2932,33 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
 
               {builderRightTab === 'code' && (
                 <div className="flex flex-1 min-h-[360px] flex-col p-3 gap-2">
-                  <div className="flex items-center justify-between text-xs text-[#71717a]">
-                    <span className="font-mono">index.html ({builderHtml.length} chars)</span>
+                  {/* Multi-File Tabs */}
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                      {builderFiles.map((bf) => (
+                        <button
+                          key={bf.path}
+                          type="button"
+                          onClick={() => setActiveBuilderFilePath(bf.path)}
+                          className={`rounded-lg px-2.5 py-1 font-mono text-xs transition-colors whitespace-nowrap ${
+                            activeBuilderFile.path === bf.path
+                              ? 'bg-blue-600 text-white font-semibold'
+                              : 'border border-zinc-200 dark:border-[#2c2c35] bg-white dark:bg-[#17171d] text-[#52525b] dark:text-[#a1a1aa]'
+                          }`}
+                        >
+                          {bf.path}
+                        </button>
+                      ))}
+                    </div>
+
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText(builderHtml);
+                        navigator.clipboard.writeText(activeBuilderFile.content);
                         setCopiedBuilderCode(true);
                         window.setTimeout(() => setCopiedBuilderCode(false), 1600);
                       }}
-                      className="flex h-8 items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#2c2c35] bg-white dark:bg-[#1a1a20] px-2.5 font-semibold text-[#0f0f0f] dark:text-white"
+                      className="flex h-8 items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#2c2c35] bg-white dark:bg-[#1a1a20] px-2.5 text-xs font-semibold text-[#0f0f0f] dark:text-white shrink-0"
                     >
                       {copiedBuilderCode ? (
                         <>
@@ -1912,9 +2973,17 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                       )}
                     </button>
                   </div>
+
+                  <div className="text-[11px] font-mono text-[#71717a] flex items-center justify-between">
+                    <span>
+                      {activeBuilderFile.path} ({activeBuilderFile.language})
+                    </span>
+                    <span className="tabular-nums">{activeBuilderFile.content.length} chars</span>
+                  </div>
+
                   <textarea
-                    value={builderHtml}
-                    onChange={(e) => setBuilderHtml(e.target.value)}
+                    value={activeBuilderFile.content}
+                    onChange={(e) => updateActiveBuilderFileContent(e.target.value)}
                     spellCheck={false}
                     className="kuro-scroll flex-1 w-full resize-none rounded-xl border border-zinc-200 dark:border-[#2a2a32] bg-[#0f1117] p-4 font-mono text-xs leading-relaxed text-zinc-100 focus:outline-none"
                   />
@@ -1923,7 +2992,114 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
 
               {builderRightTab === 'github' && (
                 <div className="kuro-scroll flex flex-1 min-h-[360px] flex-col gap-4 overflow-y-auto p-4 text-xs">
-                  {/* Repo Selector */}
+                  {/* Real GitHub Account PAT Auth & Repo Creator */}
+                  <div className="rounded-xl border border-zinc-200 dark:border-[#26262e] bg-white dark:bg-[#16161b] p-3.5 flex flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-[#0f0f0f] dark:text-white flex items-center gap-1.5">
+                        <KeyRound className="h-4 w-4 text-emerald-500" />
+                        <span>GitHub アカウント認証 (実API連携)</span>
+                      </span>
+                      {ghUser && (
+                        <div className="flex items-center gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                          {ghUser.avatarUrl && (
+                            <img
+                              src={ghUser.avatarUrl}
+                              alt={ghUser.login}
+                              className="h-5 w-5 rounded-full"
+                            />
+                          )}
+                          <span>@{ghUser.login} でログイン中</span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="password"
+                        value={ghPushToken}
+                        onChange={(e) => setGhPushToken(e.target.value)}
+                        placeholder="GitHub Personal Access Token (repo権限)"
+                        className="h-9 flex-1 min-w-[200px] rounded-lg border border-zinc-200 dark:border-[#2e2e36] bg-zinc-50 dark:bg-[#101014] px-3 font-mono text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={ghAuthLoading || !ghPushToken.trim()}
+                        onClick={handleGitHubLogin}
+                        className="flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-white px-3.5 font-semibold text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-50"
+                      >
+                        {ghAuthLoading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <LogIn className="h-3.5 w-3.5" />
+                        )}
+                        <span>{ghAuthLoading ? '認証中...' : 'ログイン・リポ取得'}</span>
+                      </button>
+
+                      {ghUser && (
+                        <button
+                          type="button"
+                          onClick={() => setShowCreateRepo((v) => !v)}
+                          className="flex h-9 items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#2e2e36] px-3 font-semibold hover:bg-zinc-100 dark:hover:bg-[#22222b]"
+                        >
+                          <FolderPlus className="h-3.5 w-3.5 text-blue-500" />
+                          <span>新規リポジトリ作成</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {ghUserRepos.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] text-[#71717a] shrink-0">自分のリポジトリ:</span>
+                        <select
+                          value={ghRepoInput}
+                          onChange={(e) => {
+                            const selected = ghUserRepos.find((r) => r.fullName === e.target.value);
+                            setGhRepoInput(e.target.value);
+                            if (selected?.defaultBranch) setGhBranchInput(selected.defaultBranch);
+                            void loadGitHubPath('', e.target.value, selected?.defaultBranch);
+                          }}
+                          className="h-8 flex-1 min-w-[200px] rounded-lg border border-zinc-200 dark:border-[#2e2e36] bg-zinc-50 dark:bg-[#101014] px-2.5 font-mono text-xs"
+                        >
+                          <option value={DEFAULT_GITHUB_REPO}>{DEFAULT_GITHUB_REPO} (標準)</option>
+                          {ghUserRepos.map((r) => (
+                            <option key={r.fullName} value={r.fullName}>
+                              {r.fullName} ({r.isPrivate ? 'Private' : 'Public'})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {showCreateRepo && ghUser && (
+                      <div className="mt-1 flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 dark:border-[#2a2a32] bg-zinc-50 dark:bg-[#121217] p-2.5">
+                        <input
+                          type="text"
+                          value={newRepoName}
+                          onChange={(e) => setNewRepoName(e.target.value)}
+                          placeholder="新規リポジトリ名 (例: my-sushi-app)"
+                          className="h-8 flex-1 min-w-[160px] rounded-md border border-zinc-200 dark:border-[#2e2e36] bg-white dark:bg-[#0e0e11] px-2.5 font-mono text-xs"
+                        />
+                        <label className="flex items-center gap-1.5 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={newRepoPrivate}
+                            onChange={(e) => setNewRepoPrivate(e.target.checked)}
+                          />
+                          <span>非公開</span>
+                        </label>
+                        <button
+                          type="button"
+                          disabled={ghCreatingRepo || !newRepoName.trim()}
+                          onClick={handleCreateGitHubRepo}
+                          className="h-8 rounded-md bg-blue-600 px-3 font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          {ghCreatingRepo ? '作成中...' : '作成して接続'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Repo Selector & File Browser */}
                   <div className="rounded-xl border border-zinc-200 dark:border-[#26262e] bg-white dark:bg-[#16161b] p-3.5 flex flex-col gap-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold text-[#0f0f0f] dark:text-white flex items-center gap-1.5">
@@ -1978,8 +3154,15 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                     {ghData && (
                       <div className="flex flex-col gap-2 pt-1">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#71717a]">
-                          <span className="font-mono">
-                            {ghData.repo} ({ghData.branch}) · ★{ghData.stars || 0}
+                          <span className="font-mono inline-flex items-center gap-1.5">
+                            <span>
+                              {ghData.repo} ({ghData.branch})
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-0.5 tabular-nums">
+                              <Star className="h-3 w-3 text-amber-500 fill-amber-500" />
+                              {ghData.stars || 0}
+                            </span>
                           </span>
                           {ghPath && (
                             <button
@@ -1990,7 +3173,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                               }}
                               className="text-blue-600 dark:text-blue-400 hover:underline"
                             >
-                              ↑ 上の階層へ ({ghPath})
+                              上の階層へ戻る ({ghPath})
                             </button>
                           )}
                         </div>
@@ -2013,7 +3196,7 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                                   <span>{ent.name}</span>
                                 </span>
                                 {ent.size !== undefined && (
-                                  <span className="font-mono text-[10px] text-[#71717a]">
+                                  <span className="font-mono text-[10px] text-[#71717a] tabular-nums">
                                     {(ent.size / 1024).toFixed(1)}KB
                                   </span>
                                 )}
@@ -2028,13 +3211,22 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                               <span className="font-mono text-[11px] text-zinc-300">
                                 {ghData.fileContent.path}
                               </span>
-                              <button
-                                type="button"
-                                onClick={handleAddGhFileToContext}
-                                className="rounded-md bg-purple-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-purple-700"
-                              >
-                                + AI制作スタジオの参照に追加
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={handleAddGhFileToContext}
+                                  className="rounded-md bg-purple-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-purple-700"
+                                >
+                                  AI参照に追加
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleImportGhFileToEditor}
+                                  className="rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+                                >
+                                  エディタに取込
+                                </button>
+                              </div>
                             </div>
                             <pre className="max-h-40 overflow-auto kuro-scroll font-mono text-[11px] leading-relaxed text-zinc-300">
                               {ghData.fileContent.content.slice(0, 4000)}
@@ -2045,18 +3237,18 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                     )}
                   </div>
 
-                  {/* Push Generated Site to GitHub */}
+                  {/* Push Generated Single File or Full Project to GitHub */}
                   <div className="rounded-xl border border-zinc-200 dark:border-[#26262e] bg-white dark:bg-[#16161b] p-3.5 flex flex-col gap-2.5">
                     <span className="font-bold text-[#0f0f0f] dark:text-white flex items-center gap-1.5">
                       <UploadCloud className="h-4 w-4 text-emerald-500" />
-                      <span>生成したHTMLを GitHub へ直接 Push</span>
+                      <span>生成コードを GitHub へ直接 Push</span>
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <input
                         type="text"
                         value={ghPushPath}
                         onChange={(e) => setGhPushPath(e.target.value)}
-                        placeholder="保存先パス (例: index.html)"
+                        placeholder={`保存先パス (例: ${activeBuilderFile.path})`}
                         className="h-9 rounded-lg border border-zinc-200 dark:border-[#2e2e36] bg-zinc-50 dark:bg-[#101014] px-3 font-mono text-xs"
                       />
                       <input
@@ -2067,34 +3259,51 @@ export function AiChatView({ onOpenProxyUrl }: AiChatViewProps) {
                         className="h-9 rounded-lg border border-zinc-200 dark:border-[#2e2e36] bg-zinc-50 dark:bg-[#101014] px-3 text-xs"
                       />
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      <input
-                        type="password"
-                        value={ghPushToken}
-                        onChange={(e) => setGhPushToken(e.target.value)}
-                        placeholder="GitHub Personal Access Token (Push権限付・任意)"
-                        className="h-9 flex-1 min-w-[200px] rounded-lg border border-zinc-200 dark:border-[#2e2e36] bg-zinc-50 dark:bg-[#101014] px-3 font-mono text-xs"
-                      />
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         disabled={ghPushing || !ghPushToken.trim()}
                         onClick={handlePushToGitHub}
                         className="h-9 rounded-lg bg-emerald-600 px-4 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                       >
-                        {ghPushing ? 'Push中...' : 'GitHubへPush'}
+                        {ghPushing
+                          ? 'Push中...'
+                          : `${activeBuilderFile.path} をPush`}
                       </button>
-                    </div>
-                    {ghPushResult && (
-                      <div className="rounded-lg bg-emerald-500/15 border border-emerald-500/30 p-2.5 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] flex items-center justify-between">
-                        <span>Push完了 ({ghPushResult.sha.slice(0, 7)})</span>
-                        <a
-                          href={ghPushResult.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="underline"
+
+                      {builderFiles.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={ghPushing || !ghPushToken.trim()}
+                          onClick={handlePushBatchToGitHub}
+                          className="h-9 rounded-lg bg-blue-600 px-4 font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                         >
-                          ファイルを開く
-                        </a>
+                          {ghPushing
+                            ? 'Push中...'
+                            : `全${builderFiles.length}ファイルを一括Push`}
+                        </button>
+                      )}
+                    </div>
+                    {!ghPushToken.trim() && (
+                      <p className="text-[11px] text-[#71717a]">
+                        Push するには上の認証欄に GitHub Personal Access Token (repo権限) を入力してください。
+                      </p>
+                    )}
+                    {ghPushResult && (
+                      <div className="rounded-lg bg-emerald-500/15 border border-emerald-500/30 p-2.5 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] flex items-center justify-between gap-2">
+                        <span>
+                          {ghPushResult.note || 'Push完了'} ({ghPushResult.sha.slice(0, 7)})
+                        </span>
+                        {ghPushResult.url && (
+                          <a
+                            href={ghPushResult.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="underline shrink-0"
+                          >
+                            GitHubで確認
+                          </a>
+                        )}
                       </div>
                     )}
                   </div>

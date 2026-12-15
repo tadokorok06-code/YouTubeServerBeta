@@ -1,4 +1,5 @@
 import type { TargetTranslationLang, TranslateResponse } from '../types/invidious';
+import { safeResponseJson } from './api';
 
 const clientTranslationCache = new Map<string, string>();
 
@@ -75,7 +76,7 @@ export async function translateTexts(
         body: JSON.stringify({ texts: sliceTexts, targetLang }),
       });
       if (!res.ok) continue;
-      const data = (await res.json()) as TranslateResponse;
+      const data = await safeResponseJson<TranslateResponse>(res);
       if (Array.isArray(data?.translations)) {
         data.translations.forEach((tr, idx) => {
           const origIdx = sliceIndices[idx];

@@ -4,6 +4,7 @@ import type {
   ExternalRecoveryResponse,
   FormatStream,
 } from '../types/invidious';
+import { safeResponseJson } from './api';
 
 const BROWSER_CORS_INVIDIOUS = [
   'https://yt.chocolatemoo53.com',
@@ -74,7 +75,7 @@ async function fetchDynamicLivePools(): Promise<{ invidious: string[]; piped: st
     }).then(async (res) => {
       if (!res.ok) return;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const list = (await res.json()) as [string, any][];
+      const list = await safeResponseJson<[string, any][]>(res);
       for (const [, meta] of list) {
         if (meta?.type === 'https' && meta?.api && typeof meta?.uri === 'string') {
           mergedInv.add(meta.uri.replace(/\/+$/, ''));
@@ -87,7 +88,7 @@ async function fetchDynamicLivePools(): Promise<{ invidious: string[]; piped: st
     }).then(async (res) => {
       if (!res.ok) return;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const list = (await res.json()) as any[];
+      const list = await safeResponseJson<any[]>(res);
       if (!Array.isArray(list)) return;
       for (const item of list) {
         if (typeof item?.api_url === 'string' && item.api_url.startsWith('https://')) {
@@ -163,6 +164,10 @@ function mapInvidiousPayload(
       fps: typeof f.fps === 'number' ? f.fps : undefined,
       audioQuality: f.audioQuality,
       audioChannels: f.audioChannels,
+      audioLanguage: f.audioTrack?.id ? String(f.audioTrack.id).split('.')[0] : undefined,
+      audioTrackName: f.audioTrack?.displayName ? String(f.audioTrack.displayName) : undefined,
+      isOriginalAudio: f.audioTrack?.audioIsDefault === true || /original/i.test(String(f.audioTrack?.displayName || '')),
+      isDubbed: Boolean(f.audioTrack?.displayName && /dub|auto-dubbed/i.test(String(f.audioTrack.displayName))),
     };
   });
 
@@ -266,6 +271,10 @@ function mapPipedPayload(
           qualityLabel: String(a.quality || 'Audio'),
           resolution: '',
           audioQuality: String(a.quality || 'AUDIO_QUALITY_MEDIUM'),
+          audioLanguage: a.audioTrackId ? String(a.audioTrackId).split('.')[0] : undefined,
+          audioTrackName: a.audioTrackName ? String(a.audioTrackName) : undefined,
+          isOriginalAudio: a.audioTrackType === 'ORIGINAL' || /original/i.test(String(a.audioTrackName || '')),
+          isDubbed: a.audioTrackType === 'DUBBED' || /dub/i.test(String(a.audioTrackName || '')),
         };
       }),
   ];
@@ -308,7 +317,7 @@ export async function resolveStreamsFromBrowserIp(
           });
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const d = (await r.json()) as any;
+          const d = await safeResponseJson<any>(r);
           const adaptiveRaw = Array.isArray(d?.adaptiveFormats) ? d.adaptiveFormats : [];
           const formatsRaw = Array.isArray(d?.formatStreams) ? d.formatStreams : [];
           const hlsUrl = typeof d?.hlsUrl === 'string' && d.hlsUrl ? d.hlsUrl : undefined;
@@ -354,7 +363,7 @@ export async function resolveStreamsFromBrowserIp(
           }
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const d = (await r.json()) as any;
+          const d = await safeResponseJson<any>(r);
           if (Array.isArray(d?.adaptiveFormats) || Array.isArray(d?.formatStreams)) {
             if (!d.adaptiveFormats?.length && !d.formatStreams?.length && !d.hlsUrl) throw new Error('empty');
             const ms = Math.max(1, Math.round(performance.now() - t0));
@@ -416,7 +425,7 @@ export async function recoverPlaybackFromExternalNodes(
         customZernioUrl: customZernioUrl || '',
       }),
       signal: AbortSignal.timeout(9500),
-    }).then(async (r) => (r.ok ? ((await r.json()) as ExternalRecoveryResponse) : null)),
+    }).then(async (r) => (r.ok ? await safeResponseJson<ExternalRecoveryResponse>(r) : null)),
   ]);
 
   const browserWin = browserResult.status === 'fulfilled' ? browserResult.value : null;

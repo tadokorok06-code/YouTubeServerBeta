@@ -14,13 +14,16 @@ import {
   Download,
   ExternalLink,
   FastForward,
+  Film,
   GraduationCap,
   Heart,
   KeyRound,
   Languages,
+  Layers,
   Maximize2,
   MessageSquare,
   Minimize2,
+  Play,
   RefreshCw,
   Rewind,
   Server,
@@ -28,6 +31,7 @@ import {
   ShieldCheck,
   SkipForward,
   ThumbsUp,
+  Zap,
 } from 'lucide-react';
 import type {
   AdaptiveFormat,
@@ -62,8 +66,10 @@ import { formatSafeDate } from '../lib/dateFormat';
 import {
   chooseBestEngineForProfile,
   detectDeviceEnvironment,
+  pickOptimalAudioTrack,
   pickOptimalProgressiveTrack,
   pickOptimalVideoTrack,
+  scoreAudioTrack,
 } from '../lib/environmentOptimizer';
 import {
   toggleFavoriteChannel,
@@ -79,6 +85,11 @@ import {
 } from '../lib/streamResolver';
 import { translateTexts } from '../lib/translator';
 import { rankRelatedVideos, recordWatch } from '../lib/watchHistory';
+import {
+  createBridgeHlsLoader,
+  resolveHlsStreamViaBridge,
+  supportsNativeHls,
+} from '../lib/youtubeHlsBridge';
 
 interface PlayerViewProps {
   videoId: string;
@@ -102,7 +113,7 @@ type StreamEngineMode =
   | 'edu-workspace';
 
 const OPTIMIZATION_PROFILES: { id: OptimizationMode; label: string }[] = [
-  { id: 'instant', label: '⚡ ドパガキ爆速 (即再生)' },
+  { id: 'instant', label: '高速即再生 (360p-720p)' },
   { id: 'auto', label: '自動最適化' },
   { id: 'fast', label: '高速型 (1-5号機)' },
   { id: 'hq', label: '高画質型 (11-15号機)' },
@@ -155,6 +166,10 @@ export function PlayerView({
   const [browserResolvedMode, setBrowserResolvedMode] = useState(false);
   const [muxSeekOffsetSec, setMuxSeekOffsetSec] = useState(0);
   const [hlsFallbackToGen, setHlsFallbackToGen] = useState(false);
+  const [bridgeHlsUrl, setBridgeHlsUrl] = useState('');
+  const [bridgeHlsMeta, setBridgeHlsMeta] = useState<{ clientKey: string; verified: boolean } | null>(null);
+  const [bridgeHlsProxyFallback, setBridgeHlsProxyFallback] = useState(false);
+  const [loadingBridgeHls, setLoadingBridgeHls] = useState(false);
   const [showDownloadMenu, setShowDownloadMenu] = useState(false);
   const [driveUploading, setDriveUploading] = useState(false);
   const [driveResult, setDriveResult] = useState<DriveUploadResult | null>(null);
@@ -184,8 +199,9 @@ export function PlayerView({
   const [checkingLive, setCheckingLive] = useState(false);
   const [recoveringExternal, setRecoveringExternal] = useState(false);
 
-  // Config drawer
+  // Config & Advanced Player Controls Drawer
   const [showConfig, setShowConfig] = useState(false);
+  const [showAdvancedControls, setShowAdvancedControls] = useState(false);
   const [streamCfg, setStreamCfg] = useState<StreamConfigStatus | null>(null);
   const [cookieInput, setCookieInput] = useState('');
   const [upstreamInput, setUpstreamInput] = useState('');
@@ -208,6 +224,7 @@ export function PlayerView({
   const resumeTimeRef = useRef<number>(0);
   const stallTimerRef = useRef<number | null>(null);
   const skipBadgeTimerRef = useRef<number | null>(null);
+  const activeVideoIdRef = useRef<string>(videoId);
 
   const checkLiveServers = async (refresh = false) => {
     setCheckingLive(true);
@@ -257,8 +274,8 @@ export function PlayerView({
     if (!video) return [];
     return video.adaptiveFormats
       .filter((f) => f.type.startsWith('audio/'))
-      .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
-  }, [video]);
+      .sort((a, b) => scoreAudioTrack(b, settings.targetLang || 'ja') - scoreAudioTrack(a, settings.targetLang || 'ja'));
+  }, [video, settings.targetLang]);
 
   const rankedRecommendations = useMemo(() => {
     const raw =
@@ -289,7 +306,7 @@ export function PlayerView({
       });
     const aTracks = data.adaptiveFormats
       .filter((f) => f.type.startsWith('audio/'))
-      .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+      .sort((a, b) => scoreAudioTrack(b, settings.targetLang || 'ja') - scoreAudioTrack(a, settings.targetLang || 'ja'));
 
     const optVideo = pickOptimalVideoTrack(vTracks, envProfile, targetProfile, targetQuality);
     const optProg = pickOptimalProgressiveTrack(data.formatStreams, envProfile, targetProfile, targetQuality);
@@ -312,7 +329,8 @@ export function PlayerView({
       setSelectedVideoItag(optProg.itag);
     }
 
-    if (aTracks[0]) setSelectedAudioItag(aTracks[0].itag);
+    const optAudio = pickOptimalAudioTrack(aTracks, settings.targetLang || 'ja');
+    if (optAudio) setSelectedAudioItag(optAudio.itag);
     if (data.clientRelayStreams?.[0]) setSelectedRelayUrl(data.clientRelayStreams[0].url);
 
     triedModesRef.current.add(chosen);
@@ -332,6 +350,9 @@ export function PlayerView({
     setBrowserResolvedMode(false);
     setMuxSeekOffsetSec(0);
     setHlsFallbackToGen(false);
+    setBridgeHlsUrl('');
+    setBridgeHlsMeta(null);
+    setBridgeHlsProxyFallback(false);
     setFallbackRelated([]);
     setTranslatedTitle(null);
     setTranslatedDesc(null);
@@ -342,6 +363,7 @@ export function PlayerView({
     setTranslatedReplies({});
     setBrokenAvatars({});
     resumeTimeRef.current = 0;
+    activeVideoIdRef.current = id;
     setInputId(id);
     if (!preserveSilentFlag) {
       silentRefreshedRef.current = false;
@@ -381,6 +403,15 @@ export function PlayerView({
 
     const browserIpPromise =
       optMode !== 'edu' ? resolveStreamsFromBrowserIp(id).catch(() => null) : Promise.resolve(null);
+
+    void resolveHlsStreamViaBridge(id, refresh)
+      .then((res) => {
+        if (res && activeVideoIdRef.current === id) {
+          setBridgeHlsUrl(res.url);
+          setBridgeHlsMeta({ clientKey: res.clientKey, verified: res.verified });
+        }
+      })
+      .catch(() => {});
 
     const commentsPromise = probeApi<CommentsResponse>(`/api/v1/comments/${encodeURIComponent(id)}`)
       .then((r) => {
@@ -424,7 +455,7 @@ export function PlayerView({
         setEduConfig(sushiRes.eduEmbed);
       }
 
-      // Merge Sushi Hybrid streams (MIN-Tube2 / AceThinker / Freemake / Sennin ?local=true) if primary lacked direct stream
+      // Merge integrated stream engine results (外部API 1: Invidious / 外部API 2: Zernio / 外部API 3: AceThinker)
       if (
         !data.directStreamAvailable &&
         sushiRes &&
@@ -438,9 +469,9 @@ export function PlayerView({
           googlevideoProxyUrl: sushiRes.serverProxyUrl || data.googlevideoProxyUrl,
           directStreamAvailable: true,
           streamErrorReason: undefined,
-          upstreamSource: `Sushi Hybrid (${sushiRes.activeSource})`,
+          upstreamSource: `統合API (${sushiRes.activeSource})`,
         };
-        setAutoFallbackNote(`🍣 Sushi Hybrid API (${sushiRes.activeSource}) により高速ストリームを確保しました`);
+        setAutoFallbackNote(`統合API (${sushiRes.activeSource}) によりストリームを確保しました`);
       }
 
       // Merge fastest direct stream found from fast-resolve or browser IP if primary video payload didn't carry it
@@ -514,7 +545,7 @@ export function PlayerView({
       if (!data.directStreamAvailable && optMode !== 'edu') {
         if (optMode === 'instant') {
           setAutoFallbackNote(
-            '⚡ ドパガキ爆速モード: MP4制限動画のため待ち時間ゼロで Edu 即再生へ切り替えました（下のボタンで他サーバーへ変更可）',
+            '直結ストリーム制限動画のため、待ち時間ゼロの Edu再生 へ切り替えました（下の再生コントロールから他方式へ変更可）',
           );
           setEngineMode('edu-classroom');
           externalRecoveryTriedRef.current = true;
@@ -739,6 +770,7 @@ export function PlayerView({
     } else if (n === 12 || n === 14) {
       setOptMode('hq');
       setHlsFallbackToGen(false);
+      setBridgeHlsProxyFallback(false);
       setEngineMode('hls');
     } else {
       setOptMode('hq');
@@ -812,6 +844,16 @@ export function PlayerView({
   };
 
   const activeVideoSrc = useMemo(() => {
+    if (
+      typeof selectedServerNum !== 'number' &&
+      engineMode === 'hls' &&
+      !hlsFallbackToGen &&
+      bridgeHlsUrl
+    ) {
+      return bridgeHlsProxyFallback
+        ? `/api/v1/stream/hls-proxy?url=${encodeURIComponent(bridgeHlsUrl)}`
+        : bridgeHlsUrl;
+    }
     if (!video) return '';
     // Route directly through chosen cluster server 1..15 when explicitly picked
     if (typeof selectedServerNum === 'number') {
@@ -841,6 +883,11 @@ export function PlayerView({
       return `/api/v1/stream/mux?id=${encodeURIComponent(video.videoId)}&v=${encodeURIComponent(selectedVideoItag)}&a=${encodeURIComponent(selectedAudioItag)}${tParam}`;
     }
     if (engineMode === 'hls') {
+      if (!hlsFallbackToGen && bridgeHlsUrl) {
+        return bridgeHlsProxyFallback
+          ? `/api/v1/stream/hls-proxy?url=${encodeURIComponent(bridgeHlsUrl)}`
+          : bridgeHlsUrl;
+      }
       if (hlsFallbackToGen && (video.adaptiveFormats.length > 0 || video.formatStreams.length > 0)) {
         return `/api/v1/stream/hls-gen/${encodeURIComponent(video.videoId)}/index.m3u8`;
       }
@@ -901,6 +948,8 @@ export function PlayerView({
     optMode,
     muxSeekOffsetSec,
     hlsFallbackToGen,
+    bridgeHlsUrl,
+    bridgeHlsProxyFallback,
   ]);
 
   const activeAudioSrc = useMemo(() => {
@@ -973,9 +1022,20 @@ export function PlayerView({
       return;
     }
 
+    if (
+      engineMode === 'hls' &&
+      !hlsFallbackToGen &&
+      !bridgeHlsProxyFallback &&
+      bridgeHlsUrl &&
+      activeVideoSrc === bridgeHlsUrl
+    ) {
+      setBridgeHlsProxyFallback(true);
+      return;
+    }
+
     const candidates: { mode: StreamEngineMode; label: string }[] = [];
     if (sushiData && (sushiData.serverProxyUrl || sushiData.formatStreams.length > 0)) {
-      candidates.push({ mode: 'sushi-hybrid', label: `Sushi Hybrid (${sushiData.activeSource})` });
+      candidates.push({ mode: 'sushi-hybrid', label: `統合API (${sushiData.activeSource})` });
     }
     if (video.formatStreams.length > 0 || video.adaptiveFormats.length > 0) {
       candidates.push({ mode: 'googlevideo', label: 'Googlevideo MP4 (IP偽装)' });
@@ -983,7 +1043,7 @@ export function PlayerView({
     if (video.formatStreams.length > 0) {
       candidates.push({ mode: 'progressive', label: '標準 MP4' });
     }
-    if (video.hlsProxyUrl || video.adaptiveFormats.length > 0 || video.formatStreams.length > 0) {
+    if (bridgeHlsUrl || video.hlsProxyUrl || video.adaptiveFormats.length > 0 || video.formatStreams.length > 0) {
       candidates.push({ mode: 'hls', label: 'HLS (.m3u8)' });
     }
     if (videoTracks.length > 0 && audioTracks.length > 0) {
@@ -1140,18 +1200,31 @@ export function PlayerView({
       (engineMode === 'safe-relay' && !safeRelayData?.methodB.streamUrl && Boolean(safeRelayData?.methodB.hlsUrl));
     if (!vEl || !isHlsPlay || !activeVideoSrc) return;
 
-    if (Hls.isSupported()) {
+    const useNativeHls = supportsNativeHls() || vEl.canPlayType('application/vnd.apple.mpegurl') !== '';
+
+    if (useNativeHls) {
+      if (vEl.getAttribute('src') !== activeVideoSrc) {
+        vEl.src = activeVideoSrc;
+      }
+      vEl.play().catch(() => {
+        vEl.muted = true;
+        vEl.play().catch(() => {});
+      });
+    } else if (Hls.isSupported()) {
+      const isDirectBridgeHls = Boolean(bridgeHlsUrl) && activeVideoSrc === bridgeHlsUrl;
       const hls = new Hls({
         enableWorker: true,
-        maxBufferLength: 25,
-        maxMaxBufferLength: 60,
+        maxBufferLength: 35,
+        maxMaxBufferLength: 75,
         backBufferLength: 30,
-        maxBufferHole: 0.5,
-        nudgeMaxRetry: 6,
+        maxBufferHole: 0.8,
+        highBufferWatchdogPeriod: 3,
+        nudgeMaxRetry: 8,
         startFragPrefetch: true,
-        fragLoadingMaxRetry: 5,
+        fragLoadingMaxRetry: 6,
         manifestLoadingMaxRetry: 4,
         levelLoadingMaxRetry: 4,
+        ...(isDirectBridgeHls ? { loader: createBridgeHlsLoader() } : {}),
       });
       hlsRef.current = hls;
       let recoveredMediaOnce = false;
@@ -1176,7 +1249,10 @@ export function PlayerView({
           resumeTimeRef.current = 0;
         }
         vEl.playbackRate = playbackRate;
-        vEl.play().catch(() => {});
+        vEl.play().catch(() => {
+          vEl.muted = true;
+          vEl.play().catch(() => {});
+        });
       });
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (!data.fatal) return;
@@ -1187,14 +1263,16 @@ export function PlayerView({
         }
         hls.destroy();
         hlsRef.current = null;
+        if (!hlsFallbackToGen && !bridgeHlsProxyFallback && bridgeHlsUrl && activeVideoSrc === bridgeHlsUrl) {
+          setBridgeHlsProxyFallback(true);
+          return;
+        }
         if (!hlsFallbackToGen && video && (video.adaptiveFormats.length > 0 || video.formatStreams.length > 0)) {
           setHlsFallbackToGen(true);
           return;
         }
         handleStreamError();
       });
-    } else if (vEl.canPlayType('application/vnd.apple.mpegurl')) {
-      vEl.src = activeVideoSrc;
     } else {
       handleStreamError();
     }
@@ -1213,21 +1291,54 @@ export function PlayerView({
     const aEl = audioRef.current;
     if (!vEl || !aEl || engineMode !== 'sync' || typeof selectedServerNum === 'number') return;
 
+    let waitPauseTimer: number | null = null;
+    let lastHardSeekAt = 0;
+
+    const clearWaitPause = () => {
+      if (waitPauseTimer !== null) {
+        window.clearTimeout(waitPauseTimer);
+        waitPauseTimer = null;
+      }
+    };
+
     const onPlay = () => {
-      if (Math.abs(aEl.currentTime - vEl.currentTime) > 0.2) aEl.currentTime = vEl.currentTime;
+      clearWaitPause();
+      if (Math.abs(aEl.currentTime - vEl.currentTime) > 0.35) {
+        aEl.currentTime = vEl.currentTime;
+      }
       aEl.playbackRate = vEl.playbackRate;
       aEl.play().catch(() => {});
     };
-    const onPause = () => aEl.pause();
-    const onSeeking = () => aEl.pause();
+    const onPause = () => {
+      clearWaitPause();
+      aEl.pause();
+    };
+    const onSeeking = () => {
+      clearWaitPause();
+      aEl.pause();
+    };
     const onSeeked = () => {
+      clearWaitPause();
       aEl.currentTime = vEl.currentTime;
       aEl.playbackRate = vEl.playbackRate;
+      lastHardSeekAt = Date.now();
       if (!vEl.paused) aEl.play().catch(() => {});
     };
-    const onWaiting = () => aEl.pause();
+    const onWaiting = () => {
+      // Grace period prevents audio crackling from brief video frame jitter
+      clearWaitPause();
+      waitPauseTimer = window.setTimeout(() => {
+        if (vEl.readyState < 3 && !vEl.paused) {
+          aEl.pause();
+        }
+      }, 280);
+    };
     const onPlaying = () => {
-      if (Math.abs(aEl.currentTime - vEl.currentTime) > 0.25) aEl.currentTime = vEl.currentTime;
+      clearWaitPause();
+      if (Math.abs(aEl.currentTime - vEl.currentTime) > 0.45) {
+        aEl.currentTime = vEl.currentTime;
+        lastHardSeekAt = Date.now();
+      }
       aEl.playbackRate = vEl.playbackRate;
       aEl.play().catch(() => {});
     };
@@ -1236,7 +1347,22 @@ export function PlayerView({
     };
     const onTimeUpdate = () => {
       if (vEl.seeking || aEl.seeking || vEl.paused) return;
-      if (Math.abs(aEl.currentTime - vEl.currentTime) > 0.35) aEl.currentTime = vEl.currentTime;
+      const drift = vEl.currentTime - aEl.currentTime;
+      const absDrift = Math.abs(drift);
+      if (absDrift > 1.2 && Date.now() - lastHardSeekAt > 2500) {
+        aEl.playbackRate = vEl.playbackRate;
+        aEl.currentTime = vEl.currentTime;
+        lastHardSeekAt = Date.now();
+      } else if (absDrift > 0.14) {
+        // Gentle playbackRate nudge eliminates audio pops/crackling caused by hard-seeking
+        const nudge = drift > 0 ? 1.015 : 0.985;
+        const nextRate = Math.max(0.5, Math.min(2.0, vEl.playbackRate * nudge));
+        if (Math.abs(aEl.playbackRate - nextRate) > 0.002) {
+          aEl.playbackRate = nextRate;
+        }
+      } else if (Math.abs(aEl.playbackRate - vEl.playbackRate) > 0.002) {
+        aEl.playbackRate = vEl.playbackRate;
+      }
     };
 
     vEl.addEventListener('play', onPlay);
@@ -1249,6 +1375,7 @@ export function PlayerView({
     vEl.addEventListener('timeupdate', onTimeUpdate);
 
     return () => {
+      clearWaitPause();
       vEl.removeEventListener('play', onPlay);
       vEl.removeEventListener('pause', onPause);
       vEl.removeEventListener('seeking', onSeeking);
@@ -1451,16 +1578,16 @@ export function PlayerView({
             formatStreams: res.data.formatStreams.length ? res.data.formatStreams : video.formatStreams,
             adaptiveFormats: res.data.adaptiveFormats.length ? res.data.adaptiveFormats : video.adaptiveFormats,
             directStreamAvailable: true,
-            upstreamSource: `Sushi Hybrid (${res.data.activeSource})`,
+            upstreamSource: `統合API (${res.data.activeSource})`,
           });
         }
         setAutoFallbackNote(
-          `🍣 Sushi Hybrid 統合API (${res.data.activeSource} · ${res.data.elapsedMs}ms) で再生中`,
+          `統合API (${res.data.activeSource} · ${res.data.elapsedMs}ms) で再生中`,
         );
         setEngineMode('sushi-hybrid');
       } else {
         setAutoFallbackNote(
-          `🍣 Sushi Hybrid: 署名付き Edu (${res.data.eduEmbed.providerNote}) で即再生へ切替しました`,
+          `統合API: 署名付き Edu再生 (${res.data.eduEmbed.providerNote}) へ切替しました`,
         );
         setEngineMode('edu-classroom');
       }
@@ -1468,6 +1595,47 @@ export function PlayerView({
       setEngineMode('edu-classroom');
     } finally {
       setLoadingSushi(false);
+    }
+  };
+
+  const handleActivateBridgeHls = async () => {
+    const targetId = video?.videoId || videoId;
+    setLoadingBridgeHls(true);
+    setStreamError(null);
+    setSelectedServerNum('auto');
+    setHlsFallbackToGen(false);
+    setBridgeHlsProxyFallback(false);
+    try {
+      const hlsRes = await resolveHlsStreamViaBridge(targetId, Boolean(bridgeHlsUrl));
+      if (activeVideoIdRef.current !== targetId) return;
+      if (hlsRes?.url) {
+        setBridgeHlsUrl(hlsRes.url);
+        setBridgeHlsMeta({ clientKey: hlsRes.clientKey, verified: hlsRes.verified });
+        setAutoFallbackNote(
+          `HLS再生 (${hlsRes.clientKey} · no-referrer${hlsRes.verified ? ' · 疎通検証済み' : ''}) で再生中`,
+        );
+        setEngineMode('hls');
+      } else if (
+        video &&
+        (video.hlsProxyUrl || video.adaptiveFormats.length > 0 || video.formatStreams.length > 0)
+      ) {
+        setAutoFallbackNote('サーバーHLS経路で再生中');
+        setEngineMode('hls');
+      } else {
+        setAutoFallbackNote('HLS取得不可のため Edu再生へ切替しました');
+        setEngineMode('edu-classroom');
+      }
+    } catch {
+      if (
+        video &&
+        (video.hlsProxyUrl || video.adaptiveFormats.length > 0 || video.formatStreams.length > 0)
+      ) {
+        setEngineMode('hls');
+      } else {
+        setEngineMode('edu-classroom');
+      }
+    } finally {
+      setLoadingBridgeHls(false);
     }
   };
 
@@ -1623,6 +1791,13 @@ export function PlayerView({
     ? favorites.youtubeChannels.some((c) => c.channelId === video.authorId)
     : false;
 
+  const isHlsPlayActive =
+    engineMode === 'hls' ||
+    (engineMode === 'safe-relay' &&
+      !safeRelayData?.methodB.streamUrl &&
+      Boolean(safeRelayData?.methodB.hlsUrl));
+  const useHlsJsForVideo = isHlsPlayActive && Hls.isSupported() && !supportsNativeHls();
+
   const videoStageElement = (
     <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
       {loading || resolvingBrowser ? (
@@ -1655,9 +1830,14 @@ export function PlayerView({
       ) : activeVideoSrc ? (
         <>
           <video
-            ref={videoRef}
-            key={`${video?.videoId || videoId}-${selectedServerNum}-${engineMode}-${engineMode === 'hls' ? (hlsFallbackToGen ? 'hlsgen' : 'hls') : activeVideoSrc}`}
-            src={engineMode === 'hls' && Hls.isSupported() ? undefined : activeVideoSrc}
+            ref={(el) => {
+              videoRef.current = el;
+              if (el) {
+                el.setAttribute('referrerpolicy', 'no-referrer');
+              }
+            }}
+            key={`${video?.videoId || videoId}-${selectedServerNum}-${engineMode}-${engineMode === 'hls' ? (hlsFallbackToGen ? 'hlsgen' : bridgeHlsProxyFallback ? 'hlsbridgeproxy' : bridgeHlsUrl ? `hlsbridge-${bridgeHlsMeta?.clientKey || 'ok'}` : 'hls') : activeVideoSrc}`}
+            src={useHlsJsForVideo ? undefined : activeVideoSrc}
             controls
             autoPlay
             playsInline
@@ -1736,7 +1916,7 @@ export function PlayerView({
               className="flex items-center gap-1.5 rounded-full bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
-              <span>{loadingSafeRelay ? '中継接続中...' : '② プロキシ保護ミラー再生'}</span>
+              <span>{loadingSafeRelay ? '中継接続中...' : '中継プロキシ再生'}</span>
             </button>
             <button
               type="button"
@@ -1744,7 +1924,7 @@ export function PlayerView({
               className="flex items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
             >
               <GraduationCap className="h-3.5 w-3.5" />
-              <span>① 正規 Edu再生</span>
+              <span>Edu再生</span>
             </button>
           </div>
         </div>
@@ -1960,24 +2140,23 @@ export function PlayerView({
         <div className="lg:col-span-8 flex flex-col gap-3">
           {!theaterMode && videoStageElement}
 
-          {/* Instant Zero-Wait Quick Switcher Bar + Sushi Hybrid API */}
-          <div className="flex flex-col gap-2 rounded-xl border border-zinc-200 dark:border-[#2a2a2a] bg-zinc-50 dark:bg-[#161618] px-3 py-2.5 text-xs">
+          {/* Unified, Clean Playback Controls Panel */}
+          <div className="flex flex-col gap-2.5 rounded-xl border border-zinc-200 dark:border-[#2a2a2e] bg-zinc-50 dark:bg-[#16161a] p-3 text-xs">
+            {/* Row 1: 4 Clear Primary Playback Modes */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-[#0f0f0f] dark:text-[#f1f1f1]">
-                即再生セレクター (Sushi Hybrid 5API + 360p〜HD):
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={handleActivateSushiHybrid}
                   disabled={loadingSushi}
-                  className={`min-h-[34px] rounded-lg px-3 font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                  className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3 font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
                     engineMode === 'sushi-hybrid'
                       ? 'bg-[#ff0033] text-white'
-                      : 'bg-white dark:bg-[#252528] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#343438]'
+                      : 'bg-white dark:bg-[#232329] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#32323a] hover:bg-zinc-100 dark:hover:bg-[#2d2d34]'
                   }`}
                 >
-                  {loadingSushi ? '解析中...' : '🍣 Sushi Hybrid (5API統合)'}
+                  <Layers className="h-3.5 w-3.5 shrink-0" />
+                  <span>{loadingSushi ? '解析中...' : '統合再生 (外部API 1-3)'}</span>
                 </button>
                 <button
                   type="button"
@@ -1990,13 +2169,27 @@ export function PlayerView({
                       setEngineMode('googlevideo');
                     }
                   }}
-                  className={`min-h-[34px] rounded-lg px-3 font-semibold transition-colors whitespace-nowrap ${
-                    !isEduMode && engineMode === 'googlevideo' && optMode === 'instant'
+                  className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3 font-semibold transition-colors whitespace-nowrap ${
+                    !isEduMode && (engineMode === 'googlevideo' || engineMode === 'progressive')
                       ? 'bg-[#ff0033] text-white'
-                      : 'bg-white dark:bg-[#252528] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#343438]'
+                      : 'bg-white dark:bg-[#232329] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#32323a] hover:bg-zinc-100 dark:hover:bg-[#2d2d34]'
                   }`}
                 >
-                  ⚡ 即再生MP4 (360p〜720p)
+                  <Play className="h-3.5 w-3.5 shrink-0" />
+                  <span>高速MP4</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleActivateBridgeHls}
+                  disabled={loadingBridgeHls}
+                  className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3 font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                    !isEduMode && engineMode === 'hls'
+                      ? 'bg-[#ff0033] text-white'
+                      : 'bg-white dark:bg-[#232329] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#32323a] hover:bg-zinc-100 dark:hover:bg-[#2d2d34]'
+                  }`}
+                >
+                  <Film className="h-3.5 w-3.5 shrink-0" />
+                  <span>{loadingBridgeHls ? 'HLS取得中...' : 'HLS再生'}</span>
                 </button>
                 <button
                   type="button"
@@ -2004,70 +2197,277 @@ export function PlayerView({
                     setSelectedServerNum('auto');
                     setEngineMode('edu-classroom');
                   }}
-                  className={`min-h-[34px] rounded-lg px-3 font-semibold transition-colors whitespace-nowrap ${
-                    engineMode === 'edu-classroom' || engineMode === 'edu-kahoot'
+                  className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3 font-semibold transition-colors whitespace-nowrap ${
+                    isEduMode
                       ? 'bg-emerald-600 text-white'
-                      : 'bg-white dark:bg-[#252528] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#343438]'
+                      : 'bg-white dark:bg-[#232329] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#32323a] hover:bg-zinc-100 dark:hover:bg-[#2d2d34]'
                   }`}
                 >
-                  ⚡ Edu即再生 (署名Key付)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedServerNum('auto');
-                    setEngineMode('edu-workspace');
-                  }}
-                  className={`min-h-[34px] rounded-lg px-3 font-semibold transition-colors whitespace-nowrap ${
-                    engineMode === 'edu-workspace'
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-white dark:bg-[#252528] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#343438]'
-                  }`}
-                >
-                  🚀 NoCookie即再生
+                  <GraduationCap className="h-3.5 w-3.5 shrink-0" />
+                  <span>Edu再生</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleActivateSafeRelay}
                   disabled={loadingSafeRelay}
-                  className={`min-h-[34px] rounded-lg px-3 font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                  className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3 font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
                     engineMode === 'safe-relay'
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-white dark:bg-[#252528] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#343438]'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-white dark:bg-[#232329] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#32323a] hover:bg-zinc-100 dark:hover:bg-[#2d2d34]'
                   }`}
                 >
-                  {loadingSafeRelay ? '接続中...' : '🛡️ プロキシ中継'}
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>{loadingSafeRelay ? '接続中...' : '中継プロキシ'}</span>
+                </button>
+              </div>
+
+              {/* Compact Quick Controls: Quality, Speed, Skip, Advanced Toggle */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  value={String(manualQuality)}
+                  onChange={(e) => handleManualQualityChange(e.target.value)}
+                  aria-label="画質選択"
+                  className="h-8 rounded-lg border border-zinc-200 dark:border-[#32323a] bg-white dark:bg-[#232329] px-2 font-mono text-xs font-semibold text-[#0f0f0f] dark:text-white focus:outline-none"
+                >
+                  {MANUAL_QUALITY_OPTIONS.map((q) => (
+                    <option key={String(q.value)} value={String(q.value)}>
+                      {q.label}
+                    </option>
+                  ))}
+                </select>
+
+                {!isEduMode && (
+                  <select
+                    value={playbackRate}
+                    onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                    aria-label="再生速度"
+                    className="h-8 rounded-lg border border-zinc-200 dark:border-[#32323a] bg-white dark:bg-[#232329] px-2 font-mono text-xs font-semibold text-[#0f0f0f] dark:text-white focus:outline-none"
+                  >
+                    {[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => (
+                      <option key={rate} value={rate}>
+                        {rate}x
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => performSkip(-10)}
+                  title="10秒戻す (J / 左キー)"
+                  className="flex h-8 items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#32323a] bg-white dark:bg-[#232329] px-2 font-mono text-xs font-medium hover:bg-zinc-100 dark:hover:bg-[#2d2d34]"
+                >
+                  <Rewind className="h-3.5 w-3.5" />
+                  <span>-10s</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => performSkip(10)}
+                  title="10秒進める (L / 右キー)"
+                  className="flex h-8 items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#32323a] bg-white dark:bg-[#232329] px-2 font-mono text-xs font-medium hover:bg-zinc-100 dark:hover:bg-[#2d2d34]"
+                >
+                  <span>+10s</span>
+                  <FastForward className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedControls((v) => !v)}
+                  className={`flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    showAdvancedControls
+                      ? 'border-blue-500 bg-blue-600 text-white'
+                      : 'border-zinc-200 dark:border-[#32323a] bg-white dark:bg-[#232329] text-[#52525b] dark:text-[#d4d4d8]'
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  <span>詳細</span>
+                  {showAdvancedControls ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                 </button>
               </div>
             </div>
 
-            {sushiData && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 dark:border-[#2a2a30] pt-2 text-[11px]">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono font-semibold text-[#52525b] dark:text-[#a1a1aa]">
-                    Sushi Hybrid ({sushiData.elapsedMs}ms):
-                  </span>
-                  {sushiData.sourcesTried.map((st) => (
-                    <span
-                      key={st.engine}
-                      title={st.detail}
-                      className={`rounded-md px-2 py-0.5 font-mono ${
-                        st.ok
-                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-zinc-200/70 dark:bg-[#26262c] text-[#71717a]'
-                      }`}
+            {/* Collapsible Advanced Drawer: Server Picker, Fine Engines & 外部API 1-3 Diagnostics */}
+            {showAdvancedControls && (
+              <div className="flex flex-col gap-2.5 border-t border-zinc-200/80 dark:border-[#2a2a30] pt-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-[#32323a] bg-white dark:bg-[#232329] px-2.5 h-8">
+                      <Server className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <select
+                        value={String(selectedServerNum)}
+                        onChange={(e) => handleSelectClusterServer(e.target.value)}
+                        aria-label="サーバー手動選択"
+                        className="bg-transparent font-mono text-xs font-semibold text-[#0f0f0f] dark:text-white focus:outline-none"
+                      >
+                        <option value="auto">サーバー: 自動15台監視</option>
+                        <optgroup label="高速型 (1〜5号機 Range MP4)">
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <option key={n} value={n}>
+                              サーバー {n}号機 · 高速 (:{3000 + n})
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="安定型 (6〜10号機 H.264)">
+                          {[6, 7, 8, 9, 10].map((n) => (
+                            <option key={n} value={n}>
+                              サーバー {n}号機 · 安定 (:{3000 + n})
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="高画質型 (11〜15号機 4K/HLS)">
+                          {[11, 12, 13, 14, 15].map((n) => (
+                            <option key={n} value={n}>
+                              サーバー {n}号機 · {n === 12 || n === 14 ? 'HLS' : '4K結合'} (:{3000 + n})
+                            </option>
+                          ))}
+                        </optgroup>
+                      </select>
+                    </div>
+
+                    <select
+                      value={optMode}
+                      onChange={(e) => handleProfileChange(e.target.value as OptimizationMode)}
+                      aria-label="最適化プロファイル"
+                      className="h-8 rounded-lg border border-zinc-200 dark:border-[#32323a] bg-white dark:bg-[#232329] px-2.5 text-xs font-semibold text-[#0f0f0f] dark:text-white focus:outline-none"
                     >
-                      {st.engine}: {st.ok ? `${st.elapsedMs}ms` : 'N/A'}
-                    </span>
-                  ))}
+                      {OPTIMIZATION_PROFILES.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'googlevideo' as const, label: 'Googlevideo MP4' },
+                        { id: 'mux' as const, label: '4K結合' },
+                        { id: 'hls' as const, label: 'HLS' },
+                        { id: 'progressive' as const, label: '標準MP4' },
+                        { id: 'sync' as const, label: '4K同期' },
+                        { id: 'edu-workspace' as const, label: 'NoCookie' },
+                      ] as const
+                    ).map((eng) => (
+                      <button
+                        key={eng.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedServerNum('auto');
+                          if (videoRef.current?.currentTime) {
+                            if (eng.id === 'mux') {
+                              setMuxSeekOffsetSec(Math.floor(videoRef.current.currentTime));
+                            } else {
+                              resumeTimeRef.current = videoRef.current.currentTime;
+                            }
+                          }
+                          if (eng.id === 'hls') {
+                            void handleActivateBridgeHls();
+                            return;
+                          }
+                          setEngineMode(eng.id);
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          engineMode === eng.id
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-white dark:bg-[#232329] border border-zinc-200 dark:border-[#32323a] text-[#52525b] dark:text-[#d4d4d8]'
+                        }`}
+                      >
+                        {eng.label}
+                      </button>
+                    ))}
+
+                    {(engineMode === 'sync' || engineMode === 'mux') && videoTracks.length > 0 && (
+                      <select
+                        value={selectedVideoItag}
+                        onChange={(e) => setSelectedVideoItag(e.target.value)}
+                        aria-label="映像トラック選択"
+                        className="h-7 rounded border border-zinc-200 dark:border-[#32323a] bg-white dark:bg-[#232329] px-2 font-mono text-[11px]"
+                      >
+                        {videoTracks.map((f, idx) => (
+                          <option key={`${f.itag}-${idx}`} value={f.itag}>
+                            {f.qualityLabel || f.resolution} ({f.container})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {(engineMode === 'sync' || engineMode === 'mux') && audioTracks.length > 0 && (
+                      <select
+                        value={selectedAudioItag}
+                        onChange={(e) => {
+                          if (videoRef.current?.currentTime) {
+                            if (engineMode === 'mux') {
+                              setMuxSeekOffsetSec(Math.floor(videoRef.current.currentTime));
+                            } else {
+                              resumeTimeRef.current = videoRef.current.currentTime;
+                            }
+                          }
+                          setSelectedAudioItag(e.target.value);
+                        }}
+                        aria-label="音声トラック選択"
+                        className="h-7 rounded border border-zinc-200 dark:border-[#32323a] bg-white dark:bg-[#232329] px-2 font-mono text-[11px]"
+                      >
+                        {audioTracks.map((a, idx) => (
+                          <option key={`${a.itag}-${idx}`} value={a.itag}>
+                            音声: {a.isOriginalAudio ? 'オリジナル' : a.isDubbed ? '吹替' : '標準'}
+                            {a.audioLanguage ? ` (${a.audioLanguage})` : ''} · {a.container}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onInspectInApi(`/api/sushi/v1/video/${encodeURIComponent(videoId)}`)}
-                  className="font-mono text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
-                >
-                  API JSON確認
-                </button>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {sushiData ? (
+                      <>
+                        <span className="font-mono font-semibold text-[#52525b] dark:text-[#a1a1aa]">
+                          API応答 ({sushiData.elapsedMs}ms):
+                        </span>
+                        {sushiData.sourcesTried.map((st) => (
+                          <span
+                            key={st.engine}
+                            title={st.detail}
+                            className={`rounded-md px-2 py-0.5 font-mono ${
+                              st.ok
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-zinc-200/70 dark:bg-[#26262c] text-[#71717a]'
+                            }`}
+                          >
+                            {st.engine}: {st.ok ? `${st.elapsedMs}ms` : '未応答'}
+                          </span>
+                        ))}
+                      </>
+                    ) : (
+                      <span className="text-[#71717a]">
+                        外部API 1 (Invidious) / 外部API 2 (Zernio) / 外部API 3 (AceThinker)
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => runExternalAutoRecovery()}
+                      disabled={recoveringExternal}
+                      className="rounded-md bg-emerald-600/15 px-2.5 py-1 font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600/25 disabled:opacity-50"
+                    >
+                      {recoveringExternal ? '復旧中...' : '外部サーバー復旧'}
+                    </button>
+                    {video && (
+                      <button
+                        type="button"
+                        onClick={() => onInspectInApi(`/api/sushi/v1/video/${encodeURIComponent(video.videoId)}`)}
+                        className="flex items-center gap-1 rounded-md border border-zinc-200 dark:border-[#32323a] bg-white dark:bg-[#232329] px-2 py-1 font-mono text-[#606060] dark:text-[#aaaaaa] hover:text-[#0f0f0f] dark:hover:text-white"
+                      >
+                        <Code2 className="h-3 w-3" />
+                        <span>JSON確認</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -2082,40 +2482,40 @@ export function PlayerView({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900/50 px-4 py-2 text-xs">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-semibold text-emerald-800 dark:text-emerald-300">
-                  学校制限回避再生:
+                  Edu再生モード:
                 </span>
                 <button
                   type="button"
                   onClick={() => setEngineMode('edu-classroom')}
-                  className={`rounded-md px-2 py-1 font-medium ${
+                  className={`rounded-md px-2.5 py-1 font-medium ${
                     engineMode === 'edu-classroom'
                       ? 'bg-emerald-600 text-white'
                       : 'bg-white dark:bg-[#272727]'
                   }`}
                 >
-                  ① Classroom Edu
+                  Classroom Edu
                 </button>
                 <button
                   type="button"
                   onClick={() => setEngineMode('edu-workspace')}
-                  className={`rounded-md px-2 py-1 font-medium ${
+                  className={`rounded-md px-2.5 py-1 font-medium ${
                     engineMode === 'edu-workspace'
                       ? 'bg-emerald-600 text-white'
                       : 'bg-white dark:bg-[#272727]'
                   }`}
                 >
-                  NoCookie Dual
+                  NoCookie
                 </button>
                 <button
                   type="button"
                   onClick={() => setEngineMode('edu-kahoot')}
-                  className={`rounded-md px-2 py-1 font-medium ${
+                  className={`rounded-md px-2.5 py-1 font-medium ${
                     engineMode === 'edu-kahoot'
                       ? 'bg-emerald-600 text-white'
                       : 'bg-white dark:bg-[#272727]'
                   }`}
                 >
-                  Kahoot! Edu
+                  Alternative Edu
                 </button>
                 <button
                   type="button"
@@ -2123,7 +2523,7 @@ export function PlayerView({
                   disabled={loadingSafeRelay}
                   className="rounded-md bg-sky-600 px-2.5 py-1 font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
                 >
-                  {loadingSafeRelay ? '中継中...' : '② プロキシ保護ミラー再生'}
+                  {loadingSafeRelay ? '中継中...' : '中継プロキシへ切替'}
                 </button>
               </div>
               <button
@@ -2423,187 +2823,7 @@ export function PlayerView({
                 </div>
               )}
 
-              {/* Rounded Server / Engine / Quality / ±10s Skip Strip */}
-              <div className="flex flex-col gap-2.5 rounded-xl bg-[#f2f2f2] dark:bg-[#1f1f1f] p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  {/* Profile Tabs */}
-                  <div className="flex flex-wrap items-center gap-1">
-                    {OPTIMIZATION_PROFILES.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => handleProfileChange(p.id)}
-                        className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                          optMode === p.id && selectedServerNum === 'auto'
-                            ? 'bg-[#0f0f0f] text-white dark:bg-[#f1f1f1] dark:text-[#0f0f0f]'
-                            : 'bg-white/70 dark:bg-[#2b2b2b] text-[#0f0f0f] dark:text-[#e5e5e5] hover:bg-white dark:hover:bg-[#383838]'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
 
-                  {/* 15 Server Direct Picker + Quality + ±10s Skip */}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex items-center gap-1 rounded-lg bg-white/80 dark:bg-[#2b2b2b] px-2 h-8">
-                      <Server className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                      <select
-                        value={String(selectedServerNum)}
-                        onChange={(e) => handleSelectClusterServer(e.target.value)}
-                        aria-label="15サーバー手動選択"
-                        className="bg-transparent font-mono text-xs font-semibold text-[#0f0f0f] dark:text-white focus:outline-none"
-                      >
-                        <option value="auto">サーバー: 自動15台フォールバック</option>
-                        <optgroup label="高速型 (1〜5号機 Range MP4)">
-                          {[1, 2, 3, 4, 5].map((n) => (
-                            <option key={n} value={n}>
-                              サーバー {n}号機 · 高速 (:{3000 + n})
-                            </option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="安定型 (6〜10号機 H.264)">
-                          {[6, 7, 8, 9, 10].map((n) => (
-                            <option key={n} value={n}>
-                              サーバー {n}号機 · 安定 (:{3000 + n})
-                            </option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="高画質型 (11〜15号機 4K/HLS)">
-                          {[11, 12, 13, 14, 15].map((n) => (
-                            <option key={n} value={n}>
-                              サーバー {n}号機 · {n === 12 || n === 14 ? 'HLS' : '4K Mux'} (:{3000 + n})
-                            </option>
-                          ))}
-                        </optgroup>
-                      </select>
-                    </div>
-
-                    <select
-                      value={String(manualQuality)}
-                      onChange={(e) => handleManualQualityChange(e.target.value)}
-                      aria-label="手動・自動画質"
-                      className="h-8 rounded-lg bg-white/80 dark:bg-[#2b2b2b] px-2.5 font-mono text-xs font-semibold text-[#0f0f0f] dark:text-white focus:outline-none"
-                    >
-                      {MANUAL_QUALITY_OPTIONS.map((q) => (
-                        <option key={String(q.value)} value={String(q.value)}>
-                          {q.label}
-                        </option>
-                      ))}
-                    </select>
-
-                    <button
-                      type="button"
-                      onClick={() => performSkip(-10)}
-                      title="10秒戻す (← / J)"
-                      className="flex h-8 items-center gap-1 rounded-lg bg-white/80 dark:bg-[#2b2b2b] px-2.5 font-mono text-xs font-medium hover:opacity-80"
-                    >
-                      <Rewind className="h-3.5 w-3.5" />
-                      <span>-10秒</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => performSkip(10)}
-                      title="10秒進める (→ / L)"
-                      className="flex h-8 items-center gap-1 rounded-lg bg-white/80 dark:bg-[#2b2b2b] px-2.5 font-mono text-xs font-medium hover:opacity-80"
-                    >
-                      <span>+10秒</span>
-                      <FastForward className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Engine Fine-Tuning Row */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-200/70 dark:border-[#303030] text-xs">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {(
-                      [
-                        { id: 'googlevideo' as const, label: 'Googlevideo MP4' },
-                        { id: 'mux' as const, label: '4K結合' },
-                        { id: 'hls' as const, label: 'HLS' },
-                        { id: 'progressive' as const, label: '標準MP4' },
-                        { id: 'sync' as const, label: '4K同期' },
-                        { id: 'edu-classroom' as const, label: '① Edu Dual' },
-                        { id: 'safe-relay-trigger' as const, label: '② 制限回避ミラー' },
-                      ] as const
-                    ).map((eng) => (
-                      <button
-                        key={eng.id}
-                        type="button"
-                        onClick={() => {
-                          if (eng.id === 'safe-relay-trigger') {
-                            handleActivateSafeRelay();
-                            return;
-                          }
-                          setSelectedServerNum('auto');
-                          if (videoRef.current?.currentTime) {
-                            if (eng.id === 'mux') {
-                              setMuxSeekOffsetSec(Math.floor(videoRef.current.currentTime));
-                            } else {
-                              resumeTimeRef.current = videoRef.current.currentTime;
-                            }
-                          }
-                          setEngineMode(eng.id);
-                        }}
-                        className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                          engineMode === eng.id || (eng.id === 'safe-relay-trigger' && engineMode === 'safe-relay')
-                            ? 'bg-blue-600 text-white'
-                            : 'text-[#606060] dark:text-[#aaaaaa] hover:text-[#0f0f0f] dark:hover:text-white'
-                        }`}
-                      >
-                        {eng.id === 'safe-relay-trigger' && loadingSafeRelay ? '中継接続中...' : eng.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {(engineMode === 'sync' || engineMode === 'mux') && videoTracks.length > 0 && (
-                      <select
-                        value={selectedVideoItag}
-                        onChange={(e) => setSelectedVideoItag(e.target.value)}
-                        className="h-7 rounded bg-white/80 dark:bg-[#2b2b2b] px-2 font-mono text-[11px]"
-                      >
-                        {videoTracks.map((f, idx) => (
-                          <option key={`${f.itag}-${idx}`} value={f.itag}>
-                            {f.qualityLabel || f.resolution} ({f.container})
-                          </option>
-                        ))}
-                      </select>
-                    )}
-
-                    {!isEduMode && (
-                      <select
-                        value={playbackRate}
-                        onChange={(e) => setPlaybackRate(Number(e.target.value))}
-                        className="h-7 rounded bg-white/80 dark:bg-[#2b2b2b] px-2 font-mono text-[11px]"
-                      >
-                        {[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => (
-                          <option key={rate} value={rate}>
-                            {rate}x
-                          </option>
-                        ))}
-                      </select>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => runExternalAutoRecovery()}
-                      disabled={recoveringExternal}
-                      className="rounded px-2 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
-                    >
-                      {recoveringExternal ? '復旧中...' : '外部300+復旧'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onInspectInApi(`/api/kuro/auto-fallback/${video.videoId}`)}
-                      className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[#606060] dark:text-[#aaaaaa] hover:text-[#0f0f0f] dark:hover:text-white"
-                    >
-                      <Code2 className="h-3 w-3" />
-                      <span>JSON</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
 
               {/* Authentic YouTube Rounded Description Box (UTF-8 Decoded) */}
               <div

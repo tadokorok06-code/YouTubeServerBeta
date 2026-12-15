@@ -23,6 +23,10 @@ export interface AdaptiveFormat {
   fps?: number;
   audioQuality?: string;
   audioChannels?: number;
+  audioLanguage?: string;
+  audioTrackName?: string;
+  isOriginalAudio?: boolean;
+  isDubbed?: boolean;
 }
 
 export interface FormatStream {
@@ -106,7 +110,6 @@ export interface StreamConfigStatus {
   poTokenReady: boolean;
   ffmpegAvailable: boolean;
   youtubeServersCount?: number;
-  niconicoServersCount?: number;
 }
 
 export interface YouTubeAuthStatus {
@@ -398,7 +401,7 @@ export type ServerHealthState = 'healthy' | 'expiring_soon' | 'critical' | 'expi
 export interface ClusterServerNode {
   id: string;
   serverNumber?: number;
-  platform?: 'youtube' | 'niconico';
+  platform?: 'youtube' | 'proxy';
   name: string;
   tier: ServerTier;
   tierLabel: string;
@@ -423,7 +426,6 @@ export interface ServerTtlSnapshot {
   checkedAt: string;
   serverTimeMs: number;
   youtubeCount: number;
-  niconicoCount: number;
   soonestExpirySeconds: number;
   criticalNodes: number;
   nodes: ClusterServerNode[];
@@ -457,7 +459,6 @@ export interface AutoFallbackStreamResponse {
 
 export type LiveServerCategory =
   | 'self-cluster'
-  | 'niconico-cluster'
   | 'invidious'
   | 'zernio'
   | 'piped'
@@ -499,7 +500,6 @@ export interface LiveServersResponse {
     degraded: number;
     dead: number;
     clusterAlive: number;
-    niconicoAlive?: number;
     invidiousAlive: number;
     zernioAlive: number;
     pipedAlive: number;
@@ -615,74 +615,11 @@ export interface PixivIllustDetail extends PixivIllustItem {
 }
 
 // ---------------------------------------------------------------------------
-// Niconico Types (5 Servers)
+// Manga Reader Types (Momonga / DoujinSmart / MangaRaw)
 // ---------------------------------------------------------------------------
-export interface NiconicoVideoItem {
-  contentId: string;
-  title: string;
-  description: string;
-  viewCount: number;
-  commentCount: number;
-  mylistCount: number;
-  likeCount?: number;
-  lengthSeconds: number;
-  startTime: string;
-  thumbnailUrl: string;
-  tags: string[];
-  userName?: string;
-  userId?: string;
-  userIconUrl?: string;
-}
-
-export interface NiconicoCommentItem {
-  id: string;
-  no: number;
-  vposMs: number;
-  body: string;
-  commands: string[];
-  postedAt: string;
-  isPremium?: boolean;
-  fork?: string;
-}
-
-export type NiconicoServerNumber = 1 | 2 | 3 | 4 | 5;
-
-export interface NiconicoServerOption {
-  serverNumber: NiconicoServerNumber;
-  id: string;
-  name: string;
-  tier: ServerTier;
-  tierLabel: string;
-  port: number;
-  streamUrl: string;
-  qualityLabel: string;
-  expiresAt?: number;
-  remainingSeconds?: number;
-}
-
-export interface NiconicoWatchResponse {
-  ok: boolean;
-  video: NiconicoVideoItem;
-  hlsProxyUrl: string | null;
-  availableQualities: {
-    id: string;
-    label: string;
-    width: number;
-    height: number;
-    bitRate: number;
-  }[];
-  servers: NiconicoServerOption[];
-  comments: NiconicoCommentItem[];
-  expiresAt: number;
-  remainingSeconds: number;
-  playable: boolean;
-  note?: string;
-}
-
-// ---------------------------------------------------------------------------
-// Manga Reader Types (Momonga / DoujinSmart / Itadou / MangaRaw)
-// ---------------------------------------------------------------------------
-export type MangaSource = 'momonga' | 'doujinsmart' | 'itadou' | 'raw';
+export type MangaSource = 'momonga' | 'doujinsmart' | 'raw';
+export type MangaRankingCategory = 'latest' | 'trending' | 'top' | 'rated';
+export type MangaContentFilter = 'all' | 'general' | 'adult';
 
 export interface MangaChapter {
   id: string;
@@ -695,12 +632,16 @@ export interface MangaItem {
   source: MangaSource;
   sourceLabel: string;
   title: string;
+  originalTitle?: string;
   url: string;
   coverUrl: string;
   tags: string[];
   parody?: string;
   dateLabel: string;
   pageCount?: number;
+  rank?: number;
+  ratingLabel?: string;
+  isAdult?: boolean;
 }
 
 export interface MangaDetail extends MangaItem {
@@ -714,6 +655,8 @@ export interface MangaDetail extends MangaItem {
 export interface MangaListResponse {
   ok: boolean;
   source: MangaSource | 'all';
+  mode?: MangaRankingCategory;
+  contentFilter?: MangaContentFilter;
   query?: string;
   page: number;
   items: MangaItem[];
@@ -753,6 +696,8 @@ export interface ProxySearchResponse {
   elapsedMs: number;
   results: ProxySearchResult[];
 }
+
+export type ProxySearchEngine = 'duckduckgo' | 'yahoo' | 'bing' | 'google';
 
 export interface ProxySuggestResponse {
   query: string;
@@ -826,7 +771,6 @@ export interface FavoriteStore {
   youtubeVideos: RecommendedVideo[];
   youtubeChannels: FavoriteChannelEntry[];
   pixivIllusts: PixivIllustItem[];
-  niconicoVideos: NiconicoVideoItem[];
   mangaItems: MangaItem[];
   proxyBookmarks: ProxyBookmarkEntry[];
 }
@@ -862,7 +806,7 @@ export interface DriveUploadResponse {
 }
 
 // ---------------------------------------------------------------------------
-// YAJU & AI + External Free AI / Gemini Chat Hub Types
+// 寿司AI + Gemini / Multi-Source Chat Hub Types
 // ---------------------------------------------------------------------------
 export type AiAccessMode = 'no-api' | 'api';
 
@@ -873,6 +817,7 @@ export interface AiModelOption {
   mode: AiAccessMode;
   badge: string;
   description: string;
+  supportsVision?: boolean;
 }
 
 export type AiModelInfo = AiModelOption;
@@ -883,8 +828,17 @@ export interface AiChatMessage {
   content: string;
   createdAt?: number;
   modelUsed?: string;
-  citations?: { title: string; url: string }[];
   elapsedMs?: number;
+  sitesAnalyzed?: number;
+  attachments?: {
+    id: string;
+    name: string;
+    mimeType: string;
+    sizeBytes: number;
+    kind: 'image' | 'text';
+    dataBase64?: string;
+    textContent?: string;
+  }[];
 }
 
 export interface AiChatRequest {
@@ -909,7 +863,7 @@ export interface AiChatResponse {
   modelId: string;
   mode: AiAccessMode;
   providerLabel: string;
-  citations?: { title: string; url: string }[];
+  sitesAnalyzed?: number;
   elapsedMs: number;
   error?: string;
 }
@@ -1001,7 +955,7 @@ export interface ScratchExploreResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Sushi Hybrid YouTube API (MIN-Tube2 + AceThinker + Freemake + Sennin + Edu)
+// 統合外部API (外部API 1: Invidious + 外部API 2: Zernio + 外部API 3: AceThinker + Edu)
 // ---------------------------------------------------------------------------
 export interface SushiHybridSourceStatus {
   engine: string;
@@ -1052,10 +1006,29 @@ export interface AiBuilderResponse {
   summary: string;
   previewHtml: string;
   files: AiBuilderFile[];
+  projectType?: 'frontend' | 'fullstack' | 'nodejs';
   modelId: string;
   providerLabel: string;
-  citations?: { title: string; url: string }[];
+  sitesAnalyzed?: number;
   elapsedMs: number;
+  error?: string;
+}
+
+export interface GitHubUserRepoSummary {
+  fullName: string;
+  defaultBranch: string;
+  isPrivate: boolean;
+  description?: string;
+  updatedAt?: string;
+  stars?: number;
+}
+
+export interface GitHubUserResponse {
+  ok: boolean;
+  login?: string;
+  name?: string;
+  avatarUrl?: string;
+  repos?: GitHubUserRepoSummary[];
   error?: string;
 }
 
@@ -1083,9 +1056,9 @@ export interface GitHubRepoResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Poki & CrazyGames Arcade Hub Types
+// PeteZah Games Hub Types (Zero Poki / Zero CrazyGames)
 // ---------------------------------------------------------------------------
-export type GamePlatform = 'builtin' | 'poki' | 'crazygames';
+export type GamePlatform = 'builtin' | 'petezah';
 
 export interface ArcadeGameItem {
   id: string;
@@ -1105,6 +1078,43 @@ export interface GamesCatalogResponse {
   ok: boolean;
   query?: string;
   platform?: string;
+  category?: string;
+  totalCount?: number;
+  total?: number;
+  hasMore?: boolean;
   items: ArcadeGameItem[];
   elapsedMs: number;
+}
+
+// ---------------------------------------------------------------------------
+// Live Site Telemetry & System Self-Update Types
+// ---------------------------------------------------------------------------
+export interface SiteStatsResponse {
+  ok: boolean;
+  totalVisits: number;
+  registeredUsers: number;
+  activeUsers: number;
+  updatedAt: string;
+}
+
+export interface SystemVersionResponse {
+  ok: boolean;
+  version: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  remoteSha?: string;
+  remoteCommitMessage?: string;
+  remoteUpdatedAt?: string;
+  lastCheckedAt: string;
+  repoUrl: string;
+}
+
+export interface SystemUpdateResponse {
+  ok: boolean;
+  version: string;
+  latestVersion: string;
+  clearedCacheEntries: number;
+  refreshedNodes: number;
+  message: string;
+  updatedAt: string;
 }

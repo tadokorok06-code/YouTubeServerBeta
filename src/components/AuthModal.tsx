@@ -49,7 +49,6 @@ export function AuthModal({ open, user, onClose, onUserChanged }: AuthModalProps
       const store = loadFavorites();
       const ids = [
         ...store.youtubeVideos.map((v) => `yt:${v.videoId}`),
-        ...store.niconicoVideos.map((n) => `nico:${n.contentId}`),
         ...store.pixivIllusts.map((p) => `pixiv:${p.id}`),
         ...store.mangaItems.map((m) => `manga:${m.source}:${m.id}`),
       ];

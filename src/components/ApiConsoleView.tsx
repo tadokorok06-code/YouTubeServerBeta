@@ -41,7 +41,7 @@ const PRESETS: EndpointPreset[] = [
     label: 'GET /api/kuro/cluster-nodes',
     template: '/api/kuro/cluster-nodes',
     description:
-      '内蔵バックエンド (YouTube 1-15号機 + ニコニコ 1-3号機 + プロキシ 1-3号機) の稼働状態を取得します。',
+      '内蔵バックエンド (YouTube 1-15号機 + プロキシ 1-5号機) の稼働状態を取得します。',
   },
   {
     id: 'kuro-autofallback',
@@ -97,28 +97,12 @@ const PRESETS: EndpointPreset[] = [
     description: 'Pixivキーワード検索結果 (タグ・作者・ページ数・R-18判定付き) を取得します。',
   },
   {
-    id: 'niconico-search',
-    group: 'media',
-    method: 'GET',
-    label: 'GET /api/niconico/search',
-    template: '/api/niconico/search?q=VOCALOID&sort=popular',
-    description: 'ニコニコ動画スナップショット検索 API を通して人気動画を取得します。',
-  },
-  {
-    id: 'niconico-video',
-    group: 'media',
-    method: 'GET',
-    label: 'GET /api/niconico/video/:id',
-    template: '/api/niconico/video/sm9?server=3',
-    description: 'ニコニコ動画の視聴情報・3サーバーURL・Domand HLS・弾幕コメントを一括取得します。',
-  },
-  {
     id: 'manga-list',
     group: 'media',
     method: 'GET',
     label: 'GET /api/manga/list',
     template: '/api/manga/list?source=all&page=1',
-    description: 'モモンガッ・同人スマート・イタドウの3サイトから広告なしで漫画一覧を取得します。',
+    description: 'モモンガッ・同人スマート・漫画Rawの3サイトから広告なしで漫画一覧を取得します。',
   },
   {
     id: 'proxy-search',
@@ -134,15 +118,7 @@ const PRESETS: EndpointPreset[] = [
     method: 'GET',
     label: 'GET /api/proxy/servers',
     template: '/api/proxy/servers',
-    description: '高速ステルスプロキシ 1〜3号機の稼働・遅延状態を取得します。',
-  },
-  {
-    id: 'niconico-health',
-    group: 'media',
-    method: 'GET',
-    label: 'GET /api/niconico/server/3/health',
-    template: '/api/niconico/server/3/health',
-    description: 'ニコニコ専用サーバー (1:高速 / 2:安定 / 3:高画質) の死活と応答状態を取得します。',
+    description: '高速ステルスプロキシ 1〜5号機の稼働・遅延状態を取得します。',
   },
   {
     id: 'video',
@@ -366,7 +342,7 @@ export function ApiConsoleView({ initialEndpoint }: ApiConsoleViewProps) {
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       <aside className="lg:col-span-4 flex flex-col gap-3 rounded-2xl border border-zinc-200 dark:border-[#2a2a2a] bg-white dark:bg-[#181818] p-4 divide-y divide-zinc-100 dark:divide-[#262626]">
         {renderGroup('外部サーバー監視 · 4K独自API', PRESETS.filter((p) => p.group === 'custom'))}
-        {renderGroup('Pixiv · ニコニコ · 漫画 · プロキシ API', PRESETS.filter((p) => p.group === 'media'))}
+        {renderGroup('Pixiv · 漫画 · プロキシ API', PRESETS.filter((p) => p.group === 'media'))}
         {renderGroup('YouTube / Invidious v1 API', PRESETS.filter((p) => p.group === 'standard'))}
       </aside>
 

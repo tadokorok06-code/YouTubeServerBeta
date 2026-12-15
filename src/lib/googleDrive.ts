@@ -7,6 +7,7 @@ import {
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { safeResponseJson } from './api';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -99,7 +100,7 @@ export async function uploadVideoToGoogleDrive(params: {
     }),
   });
 
-  const data = (await res.json()) as Partial<DriveUploadResult> & { error?: string };
+  const data = await safeResponseJson<Partial<DriveUploadResult> & { error?: string }>(res);
   if (!res.ok || !data.ok) {
     if (res.status === 401) {
       cachedAccessToken = null;

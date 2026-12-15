@@ -17,7 +17,7 @@ import type {
   LiveServerCategory,
   LiveServersResponse,
 } from '../types/invidious';
-import { probeApi } from '../lib/api';
+import { probeApi, safeResponseJson } from '../lib/api';
 import { useAppSettings } from '../lib/appSettings';
 import { probeExternalNodeFromBrowser } from '../lib/streamResolver';
 
@@ -200,12 +200,12 @@ export function NodesView() {
     setBypassResult(null);
     try {
       const res = await fetch('/api/kuro/edge-shield/test-origin-bypass', { method: 'POST' });
-      const json = (await res.json()) as {
+      const json = await safeResponseJson<{
         blocked: boolean;
         originStatus: number;
         latencyMs: number;
         originResponse?: { error?: string };
-      };
+      }>(res);
       setBypassResult({
         blocked: Boolean(json.blocked),
         originStatus: json.originStatus,
@@ -215,6 +215,13 @@ export function NodesView() {
           'Proxy署名ヘッダーが無い直接アクセスをオリジンが拒否しました。',
       });
       await loadShield();
+    } catch (err) {
+      setBypassResult({
+        blocked: false,
+        originStatus: 0,
+        latencyMs: 0,
+        message: err instanceof Error ? err.message : 'テストに失敗しました',
+      });
     } finally {
       setTestingBypass(false);
     }
@@ -225,7 +232,7 @@ export function NodesView() {
     setWafResult(null);
     try {
       const res = await fetch('/api/v1/search?q=../../etc/passwd');
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      const json = await safeResponseJson<{ error?: string }>(res).catch(() => ({ error: undefined }));
       setWafResult({
         blocked: res.status === 403,
         status: res.status,
@@ -236,6 +243,12 @@ export function NodesView() {
             : 'WAF 厳格検査がオフのため通過しました。'),
       });
       await loadShield();
+    } catch (err) {
+      setWafResult({
+        blocked: false,
+        status: 0,
+        detail: err instanceof Error ? err.message : 'WAF検査に失敗しました',
+      });
     } finally {
       setTestingWaf(false);
     }
@@ -274,7 +287,7 @@ export function NodesView() {
 
         <div className="flex flex-col gap-1 rounded-2xl border border-zinc-200 dark:border-[#2a2a2a] bg-white dark:bg-[#181818] p-4">
           <span className="text-xs font-medium text-[#606060] dark:text-[#aaaaaa]">
-            専用バックエンド (YouTube 15 · ニコニコ 3)
+            専用バックエンド (YouTube 15 · プロキシ 5)
           </span>
           <span className="font-mono text-2xl font-bold text-[#0f0f0f] dark:text-white tabular-nums">
             {clusterNodes.length > 0
@@ -282,7 +295,7 @@ export function NodesView() {
               : '—'}
           </span>
           <span className="font-mono text-xs text-[#606060] dark:text-[#aaaaaa] tabular-nums">
-            高速5 · 安定5 · 高画質5 · ニコニコ3 · プロキシ3
+            高速5 · 安定5 · 高画質5 · ステルスプロキシ5
           </span>
         </div>
 
@@ -352,8 +365,7 @@ export function NodesView() {
                 { id: 'poketube', label: 'PokeTube' },
                 { id: 'hyperpipe', label: 'Hyperpipe' },
                 { id: 'self-cluster', label: '自前YT(15)' },
-                { id: 'niconico-cluster', label: 'ニコニコ(3)' },
-                { id: 'proxy', label: 'Proxy' },
+                { id: 'proxy', label: 'Proxy(5)' },
               ] as const
             ).map((tab) => (
               <button
@@ -513,7 +525,7 @@ export function NodesView() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 dark:border-[#2a2a2a] px-5 py-4">
           <div>
             <h2 className="text-sm font-bold text-[#0f0f0f] dark:text-white">
-              内蔵クラスタサーバー稼働一覧 (YouTube 1〜15号機 / ニコニコ 1〜3号機)
+              内蔵クラスタサーバー稼働一覧 (YouTube 1〜15号機 · Web Proxy 1〜5号機)
             </h2>
             <p className="text-xs text-[#606060] dark:text-[#aaaaaa]">
               高速型・安定型・高画質型のマルチポート稼働状態を確認できます。
@@ -548,7 +560,7 @@ export function NodesView() {
                   <td className="px-5 whitespace-nowrap">
                     <span
                       className={`font-semibold ${
-                        srv.platform === 'niconico'
+                        srv.platform === 'proxy'
                           ? 'text-purple-600 dark:text-purple-400'
                           : srv.tier === 'fast'
                             ? 'text-blue-600 dark:text-blue-400'
@@ -557,7 +569,7 @@ export function NodesView() {
                               : 'text-amber-600 dark:text-amber-400'
                       }`}
                     >
-                      {srv.platform === 'niconico' ? 'ニコニコ · ' : 'YT · '}
+                      {srv.platform === 'proxy' ? 'Proxy · ' : 'YT · '}
                       {srv.tierLabel}
                     </span>
                   </td>

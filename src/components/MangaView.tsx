@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Award,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -9,12 +10,17 @@ import {
   RefreshCw,
   Rows3,
   ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  Trophy,
   X,
 } from 'lucide-react';
 import type {
+  MangaContentFilter,
   MangaDetail,
   MangaItem,
   MangaListResponse,
+  MangaRankingCategory,
   MangaSource,
 } from '../types/invidious';
 import {
@@ -34,21 +40,38 @@ interface MangaViewProps {
   initialMangaRef?: { id: string; source: MangaSource } | null;
 }
 
+const RANKING_MODES: {
+  id: MangaRankingCategory;
+  label: string;
+  icon: typeof Flame;
+}[] = [
+  { id: 'latest', label: '新着・最新', icon: Sparkles },
+  { id: 'trending', label: '急上昇', icon: TrendingUp },
+  { id: 'top', label: 'トップランキング', icon: Trophy },
+  { id: 'rated', label: '高評価', icon: Award },
+];
+
+const CONTENT_FILTERS: { id: MangaContentFilter; label: string }[] = [
+  { id: 'all', label: 'すべて (一般Raw + エロ漫画)' },
+  { id: 'general', label: '一般漫画Raw' },
+  { id: 'adult', label: 'エロ漫画・同人 (R-18)' },
+];
+
 const SOURCES: { id: 'all' | MangaSource; label: string }[] = [
-  { id: 'all', label: 'すべて (4サイト)' },
+  { id: 'all', label: '全サイト' },
   { id: 'raw', label: '漫画Raw' },
   { id: 'momonga', label: 'モモンガッ' },
   { id: 'doujinsmart', label: '同人スマート' },
-  { id: 'itadou', label: 'イタドウ' },
 ];
 
 const QUICK_TAGS = [
+  '葬送のフリーレン',
+  'ワンピース',
+  '呪術廻戦',
   'オリジナル',
   'フルカラー',
   'ブルーアーカイブ',
   '原神',
-  'ホロライブ',
-  '初音ミク',
   '純愛',
 ] as const;
 
@@ -56,6 +79,8 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
   const [settings, updateSettings] = useAppSettings();
   const favorites = useFavorites();
 
+  const [rankingMode, setRankingMode] = useState<MangaRankingCategory>('trending');
+  const [contentFilter, setContentFilter] = useState<MangaContentFilter>('all');
   const [source, setSource] = useState<'all' | MangaSource>('all');
   const [queryInput, setQueryInput] = useState(externalSearchQuery || '');
   const [activeQuery, setActiveQuery] = useState(externalSearchQuery || '');
@@ -66,7 +91,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
   const [error, setError] = useState<string | null>(null);
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
 
-  // Auto-translated titles & tags
+  // Auto-translated titles & tags (optional user translation settings)
   const [translatedTitles, setTranslatedTitles] = useState<Record<string, string>>({});
   const [translatedTags, setTranslatedTags] = useState<Record<string, string>>({});
 
@@ -86,14 +111,20 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
     }
   }, [externalSearchQuery]);
 
-  const loadFeed = async (src: 'all' | MangaSource, q: string, p: number) => {
+  const loadFeed = async (
+    src: 'all' | MangaSource,
+    mode: MangaRankingCategory,
+    content: MangaContentFilter,
+    q: string,
+    p: number,
+  ) => {
     setLoading(true);
     setError(null);
     setBrokenThumbs({});
     try {
       const endpoint = q.trim()
-        ? `/api/manga/search?source=${encodeURIComponent(src)}&q=${encodeURIComponent(q.trim())}&page=${p}`
-        : `/api/manga/list?source=${encodeURIComponent(src)}&page=${p}`;
+        ? `/api/manga/search?source=${encodeURIComponent(src)}&content=${encodeURIComponent(content)}&q=${encodeURIComponent(q.trim())}&page=${p}`
+        : `/api/manga/list?source=${encodeURIComponent(src)}&mode=${encodeURIComponent(mode)}&content=${encodeURIComponent(content)}&page=${p}`;
       const res = await probeApi<MangaListResponse>(endpoint);
       setItems(res.data.items || []);
     } catch (err) {
@@ -104,10 +135,10 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
   };
 
   useEffect(() => {
-    loadFeed(source, activeQuery, page);
-  }, [source, activeQuery, page]);
+    loadFeed(source, rankingMode, contentFilter, activeQuery, page);
+  }, [source, rankingMode, contentFilter, activeQuery, page]);
 
-  // Auto-translate foreign Manga titles and tags
+  // Optional translation when user has autoTranslateEnabled turned on
   useEffect(() => {
     if (!settings.autoTranslateEnabled || items.length === 0) {
       setTranslatedTitles({});
@@ -171,7 +202,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialMangaRef]);
 
-  // Preload next 3 reader pages in paged mode for instant flipping
+  // Preload next 3 reader pages in paged mode
   useEffect(() => {
     if (!readerDetail?.pages?.length) return;
     for (let offset = 1; offset <= 3; offset++) {
@@ -211,6 +242,23 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
     setPage(1);
   };
 
+  const handleSelectContentFilter = (next: MangaContentFilter) => {
+    setContentFilter(next);
+    if (next === 'general') setSource('raw');
+    else if (next === 'adult' && source === 'raw') setSource('all');
+    setPage(1);
+  };
+
+  const handleSelectSource = (next: 'all' | MangaSource) => {
+    setSource(next);
+    if (next === 'raw' && contentFilter === 'adult') {
+      setContentFilter('all');
+    } else if ((next === 'momonga' || next === 'doujinsmart') && contentFilter === 'general') {
+      setContentFilter('all');
+    }
+    setPage(1);
+  };
+
   const displayReaderTitle = useMemo(() => {
     if (readerDetail?.title && settings.autoTranslateEnabled && translatedTitles[readerItem?.id || '']) {
       return translatedTitles[readerItem?.id || ''];
@@ -218,22 +266,35 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
     return readerDetail?.title || (readerItem ? translatedTitles[readerItem.id] || readerItem.title : '');
   }, [readerDetail, readerItem, translatedTitles, settings.autoTranslateEnabled]);
 
+  const isRankingView = !activeQuery.trim() && rankingMode !== 'latest';
+  const showTopSpotlight = isRankingView && page === 1 && items.length >= 3;
+  const topSpotlightItems = showTopSpotlight ? items.slice(0, 3) : [];
+  const shelfItems = showTopSpotlight ? items.slice(3) : items;
+
+  const activeModeLabel =
+    RANKING_MODES.find((m) => m.id === rankingMode)?.label || '新着・最新';
+
   return (
     <div className="flex flex-col gap-5">
       {/* Header Control Bar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-zinc-200 dark:border-[#2a2a2a] bg-white dark:bg-[#181818] p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
+      <section className="flex flex-col gap-4 rounded-2xl border border-zinc-200/90 dark:border-[#282830] bg-white dark:bg-[#16161a] p-4 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-2.5">
               <Flame className="h-5 w-5 text-[#ff0033] shrink-0" />
-              <span className="font-display text-xl font-extrabold tracking-tight text-[#0f0f0f] dark:text-white">
-                広告なし漫画リーダー
-              </span>
+              <h1 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-[#0f0f0f] dark:text-white">
+                漫画ライブラリ &amp; ランキング
+              </h1>
             </div>
-
-            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-              <ShieldCheck className="h-4 w-4 shrink-0" />
-              <span>モモンガッ · 同人スマート · イタドウ · 漫画Raw (全画像プロキシ経由 · 広告完全除去)</span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#606060] dark:text-[#9c9ca6]">
+              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                広告除去プロキシ
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>漫画Raw 日本語検索対応</span>
+              <span aria-hidden="true">·</span>
+              <span>一般Raw &amp; エロ漫画ランキング収録</span>
             </div>
           </div>
 
@@ -246,52 +307,109 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
               setActiveQuery('');
               setPage(1);
             }}
-            placeholder="作品名・漫画Raw・サークル・タグを検索..."
-            wrapperClassName="relative flex-1 min-w-[240px] max-w-lg"
-            formClassName="flex h-11 w-full items-center rounded-full border border-zinc-300 dark:border-[#303030] bg-[#f8f8f8] dark:bg-[#121212] overflow-hidden focus-within:border-[#ff0033]"
-            submitClassName="flex h-11 items-center gap-1.5 bg-[#ff0033] px-5 text-xs sm:text-sm font-semibold text-white hover:opacity-90 shrink-0"
+            placeholder="日本語タイトル・作家・サークル・タグで検索..."
+            wrapperClassName="relative w-full lg:max-w-md"
+            formClassName="flex h-11 w-full items-center rounded-xl border border-zinc-300 dark:border-[#32323a] bg-[#f8f8f9] dark:bg-[#111114] overflow-hidden focus-within:border-[#ff0033]"
+            submitClassName="flex h-11 items-center gap-1.5 bg-[#ff0033] px-5 text-xs sm:text-sm font-semibold text-white hover:opacity-90 shrink-0 whitespace-nowrap"
           />
         </div>
 
-        {/* Source Switcher + Quick Tag Filter */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-zinc-100 dark:border-[#2a2a2a]">
+        {/* Ranking Modes + Content Scope Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-zinc-200/70 dark:border-[#26262e]">
+          {/* Ranking Tabs */}
+          <div
+            role="tablist"
+            aria-label="ランキング切替"
+            className="flex items-center gap-1 rounded-xl bg-zinc-100 dark:bg-[#1f1f25] p-1 overflow-x-auto no-scrollbar"
+          >
+            {RANKING_MODES.map((m) => {
+              const Icon = m.icon;
+              const isSelected = !activeQuery && rankingMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    setActiveQuery('');
+                    setQueryInput('');
+                    setRankingMode(m.id);
+                    setPage(1);
+                  }}
+                  className={`flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    isSelected
+                      ? 'bg-white dark:bg-[#2d2d36] text-[#0f0f0f] dark:text-white shadow-xs'
+                      : 'text-[#606060] dark:text-[#a2a2ad] hover:text-[#0f0f0f] dark:hover:text-white'
+                  }`}
+                >
+                  <Icon className={`h-3.5 w-3.5 ${isSelected ? 'text-[#ff0033]' : ''}`} />
+                  <span>{m.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Content Scope Filter (General vs Adult R-18 vs All) */}
+          <div className="flex items-center gap-1 rounded-xl bg-zinc-100 dark:bg-[#1f1f25] p-1 overflow-x-auto no-scrollbar">
+            {CONTENT_FILTERS.map((cf) => {
+              const active = contentFilter === cf.id;
+              return (
+                <button
+                  key={cf.id}
+                  type="button"
+                  onClick={() => handleSelectContentFilter(cf.id)}
+                  className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-[#0f0f0f] text-white dark:bg-[#f1f1f1] dark:text-[#0f0f0f]'
+                      : 'text-[#606060] dark:text-[#a2a2ad] hover:text-[#0f0f0f] dark:hover:text-white'
+                  }`}
+                >
+                  {cf.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Source Selector + Quick Tags + CDN Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-zinc-100 dark:border-[#23232a]">
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {SOURCES.map((s) => (
               <button
                 key={s.id}
                 type="button"
-                onClick={() => {
-                  setSource(s.id);
-                  setPage(1);
-                }}
-                className={`min-h-[40px] rounded-xl px-3.5 py-2 text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                onClick={() => handleSelectSource(s.id)}
+                className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   source === s.id
-                    ? 'bg-[#0f0f0f] text-white dark:bg-[#f1f1f1] dark:text-[#0f0f0f]'
-                    : 'bg-[#f2f2f2] dark:bg-[#272727] text-[#606060] dark:text-[#cccccc] hover:text-[#0f0f0f] dark:hover:text-white'
+                    ? 'bg-[#ff0033] text-white'
+                    : 'bg-zinc-100 dark:bg-[#23232a] text-[#55555e] dark:text-[#bcbcc6] hover:text-[#0f0f0f] dark:hover:text-white'
                 }`}
               >
                 {s.label}
               </button>
             ))}
-          </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <span className="mx-1 h-4 w-px bg-zinc-200 dark:bg-[#2e2e36] shrink-0" aria-hidden="true" />
+
             {QUICK_TAGS.map((tag) => (
               <button
                 key={tag}
                 type="button"
                 onClick={() => submitSearch(tag)}
-                className={`min-h-[36px] rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                   activeQuery === tag
-                    ? 'bg-[#ff0033] text-white'
-                    : 'bg-[#f2f2f2] dark:bg-[#272727] text-[#0f0f0f] dark:text-[#e5e5e5] hover:opacity-80'
+                    ? 'bg-[#0f0f0f] text-white dark:bg-white dark:text-black'
+                    : 'bg-zinc-100 dark:bg-[#222229] text-[#45454d] dark:text-[#c8c8d2] hover:bg-zinc-200/80 dark:hover:bg-[#2d2d36]'
                 }`}
               >
-                #{tag}
+                {tag}
               </button>
             ))}
+          </div>
 
-            <div className="flex flex-wrap items-center gap-1 rounded-2xl bg-[#f2f2f2] dark:bg-[#272727] p-1 text-[11px] shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 rounded-xl bg-zinc-100 dark:bg-[#222229] p-1 text-[11px]">
               {IMAGE_PROXY_CDN_LIST.map((cdn) => (
                 <button
                   key={cdn.id}
@@ -300,10 +418,10 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                     setBrokenThumbs({});
                     updateSettings({ imageProxyCdn: cdn.id });
                   }}
-                  className={`min-h-[34px] rounded-xl px-2.5 font-semibold transition-colors whitespace-nowrap ${
+                  className={`min-h-[32px] rounded-lg px-2.5 font-semibold transition-colors whitespace-nowrap ${
                     settings.imageProxyCdn === cdn.id
                       ? 'bg-[#ff0033] text-white'
-                      : 'text-[#606060] dark:text-[#aaaaaa] hover:text-[#0f0f0f] dark:hover:text-white'
+                      : 'text-[#606060] dark:text-[#a2a2ad] hover:text-[#0f0f0f] dark:hover:text-white'
                   }`}
                 >
                   {cdn.label}
@@ -313,23 +431,23 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
 
             <button
               type="button"
-              onClick={() => loadFeed(source, activeQuery, page)}
+              onClick={() => loadFeed(source, rankingMode, contentFilter, activeQuery, page)}
               aria-label="再読み込み"
-              className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#f2f2f2] dark:bg-[#272727] text-[#0f0f0f] dark:text-white shrink-0"
+              className="flex h-10 w-10 items-center justify-center rounded-xl bg-zinc-100 dark:bg-[#222229] text-[#0f0f0f] dark:text-white hover:bg-zinc-200 dark:hover:bg-[#2c2c35] shrink-0"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
-      </div>
+      </section>
 
       {error && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/20 p-4">
           <p className="text-sm font-medium text-red-700 dark:text-red-400">{error}</p>
           <button
             type="button"
-            onClick={() => loadFeed(source, activeQuery, page)}
-            className="min-h-[40px] rounded-full bg-[#ff0033] px-5 text-xs font-semibold text-white"
+            onClick={() => loadFeed(source, rankingMode, contentFilter, activeQuery, page)}
+            className="min-h-[40px] rounded-xl bg-[#ff0033] px-5 text-xs font-semibold text-white whitespace-nowrap"
           >
             再試行
           </button>
@@ -338,12 +456,12 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
 
       {/* Grid Skeleton */}
       {loading && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
           {Array.from({ length: 15 }).map((_, i) => (
             <div key={i} className="flex flex-col gap-2">
-              <div className="aspect-[3/4] w-full rounded-xl bg-[#f2f2f2] dark:bg-[#272727] animate-pulse" />
-              <div className="h-4 w-4/5 rounded bg-[#f2f2f2] dark:bg-[#272727] animate-pulse" />
-              <div className="h-3 w-1/2 rounded bg-[#f2f2f2] dark:bg-[#272727] animate-pulse" />
+              <div className="aspect-[3/4] w-full rounded-xl bg-zinc-200/70 dark:bg-[#23232a] animate-pulse" />
+              <div className="h-4 w-4/5 rounded bg-zinc-200/70 dark:bg-[#23232a] animate-pulse" />
+              <div className="h-3 w-1/2 rounded bg-zinc-200/70 dark:bg-[#23232a] animate-pulse" />
             </div>
           ))}
         </div>
@@ -351,38 +469,61 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
 
       {/* Empty State */}
       {!loading && !error && items.length === 0 && (
-        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl bg-[#f2f2f2] dark:bg-[#1a1a1a] py-16 px-6 text-center">
+        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-zinc-200 dark:border-[#282830] bg-zinc-50 dark:bg-[#16161a] py-16 px-6 text-center">
           <BookOpen className="h-8 w-8 text-[#ff0033]" />
           <p className="text-sm font-semibold text-[#0f0f0f] dark:text-white">
             該当する作品が見つかりませんでした
           </p>
           <p className="text-xs text-[#606060] dark:text-[#aaaaaa]">
-            検索ワードを変更するか、上部タブから別サイトを選択してください。
+            別の作品名（日本語・英語どちらでも可）または別カテゴリーをお試しください。
           </p>
         </div>
       )}
 
-      {/* Manga Card Grid (Optimized for iPad 3-4 cols & PC 5 cols) */}
-      {!loading && items.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-          {items.map((item) => {
-            const isFav = favorites.mangaItems.some((m) => m.id === item.id);
-            const cleanDate = formatSafeDate(item.dateLabel);
-            const displayTitle = translatedTitles[item.id] || item.title;
-            return (
-              <article key={item.id} className="group flex flex-col gap-2">
-                <div className="relative aspect-[3/4] w-full overflow-hidden rounded-xl bg-[#f2f2f2] dark:bg-[#222222] border border-zinc-200/70 dark:border-[#2a2a2a]">
+      {/* Top 3 Ranking Spotlight */}
+      {!loading && showTopSpotlight && (
+        <section className="flex flex-col gap-3">
+          <div className="flex items-baseline justify-between gap-2 px-0.5">
+            <h2 className="font-display text-base sm:text-lg font-bold text-[#0f0f0f] dark:text-white">
+              {activeModeLabel} TOP 3
+            </h2>
+            <span className="text-xs text-[#606060] dark:text-[#9c9ca6]">
+              {contentFilter === 'adult'
+                ? 'エロ漫画・同人誌'
+                : contentFilter === 'general'
+                  ? '一般・漫画Raw'
+                  : '一般漫画Raw & エロ漫画総合'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {topSpotlightItems.map((item, idx) => {
+              const rankNum = item.rank || idx + 1;
+              const isFav = favorites.mangaItems.some((m) => m.id === item.id);
+              const displayTitle = translatedTitles[item.id] || item.title;
+              const cleanDate = formatSafeDate(item.dateLabel);
+              const rankColor =
+                rankNum === 1
+                  ? 'text-amber-500'
+                  : rankNum === 2
+                    ? 'text-zinc-400'
+                    : 'text-orange-500';
+
+              return (
+                <article
+                  key={`top-${item.id}`}
+                  className="group flex items-stretch gap-3.5 rounded-2xl border border-zinc-200/90 dark:border-[#282830] bg-white dark:bg-[#16161a] p-3 transition-transform duration-150 hover:-translate-y-0.5"
+                >
                   <button
                     type="button"
                     onClick={() => openReader(item)}
-                    className="h-full w-full block text-left"
+                    className="relative w-24 sm:w-28 aspect-[3/4] overflow-hidden rounded-xl bg-zinc-100 dark:bg-[#202026] shrink-0"
                   >
                     {!brokenThumbs[item.id] ? (
                       <img
-                        key={`${item.id}-${settings.imageProxyCdn}`}
+                        key={`top-${item.id}-${settings.imageProxyCdn}`}
                         src={toDirectCdnImageUrl(item.coverUrl, settings.imageProxyCdn)}
                         alt={displayTitle}
-                        loading="lazy"
                         referrerPolicy="no-referrer"
                         onError={(e) => {
                           const el = e.currentTarget;
@@ -391,70 +532,214 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                             el.getAttribute('src') || el.src,
                             settings.imageProxyCdn,
                           );
-                          if (next) {
-                            el.src = next;
-                          } else {
-                            setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }));
-                          }
+                          if (next) el.src = next;
+                          else setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }));
                         }}
-                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
                       />
                     ) : (
-                      <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-3 text-center text-xs text-[#606060] dark:text-[#aaaaaa]">
-                        <BookOpen className="h-6 w-6 opacity-60" />
-                        <span className="line-clamp-3">{displayTitle}</span>
+                      <div className="flex h-full w-full items-center justify-center p-2 text-center text-[11px] text-[#606060] dark:text-[#aaaaaa]">
+                        <BookOpen className="h-5 w-5 opacity-60" />
                       </div>
                     )}
                   </button>
 
-                  {/* Source Label + Date Overlay */}
-                  <div className="pointer-events-none absolute top-2 left-2 flex flex-wrap items-center gap-1">
-                    <span className="rounded bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                      {item.sourceLabel}
-                    </span>
+                  <div className="flex flex-1 min-w-0 flex-col justify-between py-0.5">
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className={`font-mono text-2xl font-extrabold tabular-nums leading-none ${rankColor}`}>
+                          {String(rankNum).padStart(2, '0')}
+                        </span>
+                        <span className="text-[11px] font-medium text-[#606060] dark:text-[#9c9ca6] truncate">
+                          {item.sourceLabel}
+                          {item.isAdult ? ' · R-18' : ''}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => openReader(item)}
+                        title={displayTitle}
+                        className="text-left text-sm font-bold leading-snug text-[#0f0f0f] dark:text-white hover:text-[#ff0033] line-clamp-2 mt-0.5"
+                      >
+                        {displayTitle}
+                      </button>
+
+                      {item.originalTitle && item.originalTitle !== displayTitle && (
+                        <p className="truncate text-[11px] text-[#787882] dark:text-[#868692]">
+                          {item.originalTitle}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2">
+                      <span className="text-[11px] text-[#606060] dark:text-[#9c9ca6] truncate tabular-nums">
+                        {[item.ratingLabel, cleanDate, item.tags[0]].filter(Boolean).slice(0, 2).join(' · ') || '今すぐ閲覧可能'}
+                      </span>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFavoriteManga(item);
+                          }}
+                          aria-label={isFav ? 'お気に入り解除' : 'お気に入りに追加'}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-100 dark:bg-[#222229] hover:bg-zinc-200 dark:hover:bg-[#2c2c35]"
+                        >
+                          <Heart
+                            className={`h-4 w-4 ${
+                              isFav ? 'fill-[#ff0033] text-[#ff0033]' : 'text-zinc-600 dark:text-zinc-300'
+                            }`}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openReader(item)}
+                          className="h-9 rounded-lg bg-[#ff0033] px-3 text-xs font-semibold text-white hover:opacity-90 whitespace-nowrap"
+                        >
+                          読む
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Main Manga Bookshelf Grid */}
+      {!loading && shelfItems.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <div className="flex items-baseline justify-between gap-2 px-0.5">
+            <h2 className="font-display text-base sm:text-lg font-bold text-[#0f0f0f] dark:text-white">
+              {activeQuery
+                ? `「${activeQuery}」の検索結果`
+                : showTopSpotlight
+                  ? `${activeModeLabel} 4位〜`
+                  : activeModeLabel}
+            </h2>
+            <span className="font-mono text-xs text-[#606060] dark:text-[#9c9ca6] tabular-nums">
+              {items.length}作品 · ページ {page}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-x-4 gap-y-6">
+            {shelfItems.map((item, idx) => {
+              const isFav = favorites.mangaItems.some((m) => m.id === item.id);
+              const cleanDate = formatSafeDate(item.dateLabel);
+              const displayTitle = translatedTitles[item.id] || item.title;
+              const rankBadge = isRankingView ? item.rank || (showTopSpotlight ? idx + 4 : idx + 1) : null;
+              const metaParts = [
+                item.sourceLabel,
+                item.isAdult ? 'R-18' : null,
+                item.ratingLabel || cleanDate || null,
+              ].filter(Boolean);
+
+              return (
+                <article
+                  key={item.id}
+                  className="group flex flex-col gap-2 transition-transform duration-150 hover:-translate-y-0.5"
+                >
+                  <div className="relative aspect-[3/4] w-full overflow-hidden rounded-xl bg-zinc-100 dark:bg-[#1e1e24] border border-zinc-200/80 dark:border-[#2a2a32]">
+                    <button
+                      type="button"
+                      onClick={() => openReader(item)}
+                      className="h-full w-full block text-left"
+                    >
+                      {!brokenThumbs[item.id] ? (
+                        <img
+                          key={`${item.id}-${settings.imageProxyCdn}`}
+                          src={toDirectCdnImageUrl(item.coverUrl, settings.imageProxyCdn)}
+                          alt={displayTitle}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            const el = e.currentTarget;
+                            const next = nextFallbackImageUrl(
+                              item.coverUrl,
+                              el.getAttribute('src') || el.src,
+                              settings.imageProxyCdn,
+                            );
+                            if (next) {
+                              el.src = next;
+                            } else {
+                              setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }));
+                            }
+                          }}
+                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-3 text-center text-xs text-[#606060] dark:text-[#aaaaaa]">
+                          <BookOpen className="h-6 w-6 opacity-60" />
+                          <span className="line-clamp-3">{displayTitle}</span>
+                        </div>
+                      )}
+
+                      {/* Subtle Hover Scrim */}
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/3 bg-gradient-to-t from-black/75 via-black/30 to-transparent opacity-0 transition-opacity duration-150 group-hover:opacity-100 flex items-end justify-start p-3">
+                        <span className="text-xs font-semibold text-white">リーダーで開く</span>
+                      </div>
+                    </button>
+
+                    {/* Clean Rank Indicator in Ranking Mode */}
+                    {rankBadge !== null && (
+                      <div className="pointer-events-none absolute top-2 left-2 rounded-md bg-black/80 px-2 py-0.5 font-mono text-xs font-bold text-white tabular-nums">
+                        #{rankBadge}
+                      </div>
+                    )}
+
+                    {/* Touch-friendly Favorite Button */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleFavoriteManga(item);
+                      }}
+                      aria-label={isFav ? 'お気に入り解除' : 'お気に入りに追加'}
+                      className="absolute top-2 right-2 flex h-10 w-10 items-center justify-center rounded-full bg-white/90 dark:bg-black/75 shadow-sm transition-transform hover:scale-105"
+                    >
+                      <Heart
+                        className={`h-4 w-4 ${
+                          isFav ? 'fill-[#ff0033] text-[#ff0033]' : 'text-zinc-700 dark:text-zinc-200'
+                        }`}
+                      />
+                    </button>
                   </div>
 
-                  {/* Touch-friendly >=44px Favorite Button */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleFavoriteManga(item);
-                    }}
-                    aria-label={isFav ? 'お気に入り解除' : 'お気に入りに追加'}
-                    className="absolute bottom-2 right-2 flex h-11 w-11 items-center justify-center rounded-full bg-white/90 dark:bg-black/80 shadow-md transition-transform hover:scale-105"
-                  >
-                    <Heart
-                      className={`h-4 w-4 ${
-                        isFav ? 'fill-[#ff0033] text-[#ff0033]' : 'text-zinc-700 dark:text-zinc-200'
-                      }`}
-                    />
-                  </button>
-                </div>
+                  {/* Clean Unboxed Typography Below Cover */}
+                  <div className="flex flex-col gap-0.5 px-0.5">
+                    <button
+                      type="button"
+                      onClick={() => openReader(item)}
+                      title={displayTitle}
+                      className="text-left text-[13px] sm:text-sm font-bold leading-snug text-[#0f0f0f] dark:text-[#f2f2f6] hover:text-[#ff0033] line-clamp-2"
+                    >
+                      {displayTitle}
+                    </button>
 
-                <div className="flex flex-col gap-1 px-0.5">
-                  <button
-                    type="button"
-                    onClick={() => openReader(item)}
-                    title={item.title}
-                    className="text-left text-xs sm:text-[13px] font-bold leading-snug text-[#0f0f0f] dark:text-[#f1f1f1] hover:text-[#ff0033] line-clamp-2"
-                  >
-                    {displayTitle}
-                  </button>
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-[#606060] dark:text-[#aaaaaa] tabular-nums">
-                    <span className="truncate">
-                      {item.tags
-                        .slice(0, 2)
-                        .map((t) => `#${translatedTags[t] || t}`)
-                        .join(' ') || item.sourceLabel}
-                    </span>
-                    {cleanDate && <span className="shrink-0">{cleanDate}</span>}
+                    {item.originalTitle && item.originalTitle !== displayTitle && (
+                      <p className="truncate text-[11px] text-[#787882] dark:text-[#868692]">
+                        {item.originalTitle}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#606060] dark:text-[#9a9aa4] tabular-nums pt-0.5">
+                      <span className="truncate">{metaParts.join(' · ')}</span>
+                      {item.tags[0] && (
+                        <span className="shrink-0 truncate max-w-[45%]">
+                          {translatedTags[item.tags[0]] || item.tags[0]}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* Pagination */}
@@ -464,7 +749,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
             type="button"
             disabled={page <= 1}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
-            className="flex h-11 items-center gap-1 rounded-full bg-[#f2f2f2] dark:bg-[#272727] px-5 text-xs font-semibold text-[#0f0f0f] dark:text-white disabled:opacity-40"
+            className="flex h-11 items-center gap-1 rounded-xl bg-zinc-100 dark:bg-[#222229] px-5 text-xs font-semibold text-[#0f0f0f] dark:text-white disabled:opacity-40 whitespace-nowrap"
           >
             <ChevronLeft className="h-4 w-4" />
             <span>前へ</span>
@@ -475,7 +760,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
           <button
             type="button"
             onClick={() => setPage((p) => p + 1)}
-            className="flex h-11 items-center gap-1 rounded-full bg-[#f2f2f2] dark:bg-[#272727] px-5 text-xs font-semibold text-[#0f0f0f] dark:text-white"
+            className="flex h-11 items-center gap-1 rounded-xl bg-zinc-100 dark:bg-[#222229] px-5 text-xs font-semibold text-[#0f0f0f] dark:text-white whitespace-nowrap"
           >
             <span>次へ</span>
             <ChevronRight className="h-4 w-4" />
@@ -483,7 +768,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
         </div>
       )}
 
-      {/* Ad-Free Fullscreen Manga Reader Modal (iPad Touch & PC Keyboard Optimized) */}
+      {/* Ad-Free Fullscreen Manga Reader Modal */}
       {readerItem && (
         <div
           className="fixed inset-0 z-50 flex flex-col bg-black/95 text-white"
@@ -491,10 +776,9 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
           aria-modal="true"
           aria-label={displayReaderTitle}
         >
-          {/* Reader Top Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-[#121212] px-4 py-2.5">
             <div className="flex items-center gap-3 min-w-0 flex-1">
-              <span className="rounded bg-[#ff0033] px-2 py-0.5 text-[11px] font-bold shrink-0">
+              <span className="text-xs font-bold text-[#ff0033] shrink-0">
                 {readerItem.sourceLabel}
               </span>
               <h3 className="truncate text-sm sm:text-base font-bold">{displayReaderTitle}</h3>
@@ -506,7 +790,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                   value={readerDetail.activeChapterUrl || readerDetail.chapters[0].url}
                   onChange={(e) => openReader(readerItem, e.target.value)}
                   aria-label="話数・チャプター選択"
-                  className="h-9 max-w-[180px] rounded-full bg-zinc-800 px-3 text-xs font-semibold text-white border border-zinc-700 focus:outline-none"
+                  className="h-9 max-w-[180px] rounded-lg bg-zinc-800 px-3 text-xs font-semibold text-white border border-zinc-700 focus:outline-none"
                 >
                   {readerDetail.chapters.map((ch) => (
                     <option key={ch.url} value={ch.url}>
@@ -524,11 +808,11 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                 </span>
               ) : null}
 
-              <div className="flex items-center rounded-full bg-zinc-800 p-1 text-xs">
+              <div className="flex items-center rounded-lg bg-zinc-800 p-1 text-xs">
                 <button
                   type="button"
                   onClick={() => setReaderMode('paged')}
-                  className={`flex min-h-[36px] items-center gap-1 rounded-full px-3 font-semibold ${
+                  className={`flex min-h-[34px] items-center gap-1 rounded-md px-3 font-semibold whitespace-nowrap ${
                     readerMode === 'paged' ? 'bg-white text-black' : 'text-zinc-300'
                   }`}
                 >
@@ -538,7 +822,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                 <button
                   type="button"
                   onClick={() => setReaderMode('vertical')}
-                  className={`flex min-h-[36px] items-center gap-1 rounded-full px-3 font-semibold ${
+                  className={`flex min-h-[34px] items-center gap-1 rounded-md px-3 font-semibold whitespace-nowrap ${
                     readerMode === 'vertical' ? 'bg-white text-black' : 'text-zinc-300'
                   }`}
                 >
@@ -550,7 +834,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
               <button
                 type="button"
                 onClick={() => toggleFavoriteManga(readerItem)}
-                className="flex h-11 w-11 items-center justify-center rounded-full bg-zinc-800 hover:bg-zinc-700"
+                className="flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-800 hover:bg-zinc-700"
                 aria-label="お気に入り"
               >
                 <Heart
@@ -565,7 +849,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
               <button
                 type="button"
                 onClick={() => setReaderItem(null)}
-                className="flex h-11 w-11 items-center justify-center rounded-full bg-zinc-800 hover:bg-zinc-700"
+                className="flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-800 hover:bg-zinc-700"
                 aria-label="リーダーを閉じる"
               >
                 <X className="h-5 w-5" />
@@ -573,7 +857,6 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
             </div>
           </div>
 
-          {/* Reader Viewport */}
           <div className="relative flex-1 overflow-y-auto kuro-scroll flex flex-col items-center">
             {readerLoading && (
               <div className="flex flex-1 items-center justify-center font-mono text-xs text-zinc-400">
@@ -587,7 +870,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                 <button
                   type="button"
                   onClick={() => openReader(readerItem)}
-                  className="min-h-[44px] rounded-full bg-white px-5 text-xs font-semibold text-black"
+                  className="min-h-[44px] rounded-xl bg-white px-5 text-xs font-semibold text-black"
                 >
                   再試行
                 </button>
@@ -596,7 +879,6 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
 
             {!readerLoading && readerDetail && readerDetail.pages.length > 0 && readerMode === 'paged' && (
               <div className="relative flex h-full w-full items-center justify-center select-none p-2 sm:p-4">
-                {/* Tap left / right zones for effortless iPad page flipping */}
                 <button
                   type="button"
                   aria-label="前のページ"

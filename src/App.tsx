@@ -5,6 +5,7 @@ import {
   Blocks,
   BookOpen,
   Code2,
+  Eye,
   Flame,
   Gamepad2,
   Globe,
@@ -15,11 +16,11 @@ import {
   LayoutGrid,
   Menu,
   Moon,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Sparkles,
   Sun,
-  Tv,
   UserCheck,
   UserPlus,
   Users,
@@ -36,20 +37,25 @@ import { ChannelView } from './components/ChannelView';
 import { ApiConsoleView } from './components/ApiConsoleView';
 import { NodesView } from './components/NodesView';
 import { PixivView } from './components/PixivView';
-import { NiconicoView } from './components/NiconicoView';
 import { MangaView } from './components/MangaView';
-import { ProxyView } from './components/ProxyView';
 import { FavoritesView } from './components/FavoritesView';
 import { SettingsModal } from './components/SettingsModal';
 import { AiChatView } from './components/AiChatView';
 import { ScratchView } from './components/ScratchView';
 import { GamesView } from './components/GamesView';
+import { ProxyView } from './components/ProxyView';
 import { AuthModal } from './components/AuthModal';
 import { probeApi } from './lib/api';
 import { useAppSettings } from './lib/appSettings';
 import { useFavorites } from './lib/favorites';
 import { fetchCurrentUser, subscribeAuthUpdates } from './lib/auth';
-import type { AuthUser, MangaSource, ProxySuggestResponse } from './types/invidious';
+import type {
+  AuthUser,
+  MangaSource,
+  SiteStatsResponse,
+  SystemUpdateResponse,
+  SystemVersionResponse,
+} from './types/invidious';
 
 type ActiveTab =
   | 'portal'
@@ -58,12 +64,11 @@ type ActiveTab =
   | 'player'
   | 'channel'
   | 'ai'
+  | 'proxy'
   | 'pixiv'
-  | 'niconico'
   | 'manga'
   | 'scratch'
   | 'games'
-  | 'proxy'
   | 'favorites'
   | 'nodes'
   | 'console';
@@ -79,23 +84,20 @@ export default function App() {
   const [selectedVideoId, setSelectedVideoId] = useState('aqz-KE-bpKQ');
   const [selectedChannelId, setSelectedChannelId] = useState('UCSMOQeBJ2RAnuFungnQOxLg');
   const [selectedPixivId, setSelectedPixivId] = useState<string | undefined>(undefined);
-  const [selectedNicoId, setSelectedNicoId] = useState<string | undefined>(undefined);
   const [selectedMangaRef, setSelectedMangaRef] = useState<{
     id: string;
     source: MangaSource;
   } | null>(null);
-  const [proxyInitialUrl, setProxyInitialUrl] = useState<string | undefined>(undefined);
   const [consoleEndpoint, setConsoleEndpoint] = useState<string | undefined>(undefined);
 
   // Unified Search Bar State
   const [searchPlatform, setSearchPlatform] = useState<SearchPlatform>('youtube');
   const [headerQuery, setHeaderQuery] = useState('');
   const [submittedYtQuery, setSubmittedYtQuery] = useState('');
-  const [submittedProxyQuery, setSubmittedProxyQuery] = useState('');
   const [submittedPixivQuery, setSubmittedPixivQuery] = useState('');
-  const [submittedNicoQuery, setSubmittedNicoQuery] = useState('');
   const [submittedMangaQuery, setSubmittedMangaQuery] = useState('');
   const [submittedScratchQuery, setSubmittedScratchQuery] = useState('');
+  const [submittedProxyQuery, setSubmittedProxyQuery] = useState('');
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
@@ -106,6 +108,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [siteStats, setSiteStats] = useState<SiteStatsResponse | null>(null);
+  const [versionInfo, setVersionInfo] = useState<SystemVersionResponse | null>(null);
+  const [updatingSystem, setUpdatingSystem] = useState(false);
+  const [systemUpdateMessage, setSystemUpdateMessage] = useState<string | null>(null);
   const [settings] = useAppSettings();
   const favorites = useFavorites();
 
@@ -117,16 +123,92 @@ export default function App() {
 
   useEffect(() => {
     fetchCurrentUser().then((u) => setCurrentUser(u));
-    return subscribeAuthUpdates((u) => setCurrentUser(u));
+    return subscribeAuthUpdates((u) => {
+      setCurrentUser(u);
+      probeApi<SiteStatsResponse>('/api/stats')
+        .then((r) => setSiteStats(r.data))
+        .catch(() => {});
+    });
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let sid = window.sessionStorage.getItem('sushitube_sid');
+    if (!sid) {
+      sid = `st-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
+      window.sessionStorage.setItem('sushitube_sid', sid);
+    }
+
+    const alreadyCounted = window.sessionStorage.getItem('sushitube_visited') === '1';
+    const initialEndpoint = alreadyCounted ? '/api/stats/heartbeat' : '/api/stats/visit';
+    if (!alreadyCounted) {
+      window.sessionStorage.setItem('sushitube_visited', '1');
+    }
+
+    probeApi<SiteStatsResponse>(initialEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: sid }),
+    })
+      .then((r) => setSiteStats(r.data))
+      .catch(() => {});
+
+    probeApi<SystemVersionResponse>('/api/system/version')
+      .then((r) => setVersionInfo(r.data))
+      .catch(() => {});
+
+    const timer = window.setInterval(() => {
+      probeApi<SiteStatsResponse>('/api/stats/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: sid }),
+      })
+        .then((r) => setSiteStats(r.data))
+        .catch(() => {});
+    }, 25_000);
+
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const handleTriggerSystemUpdate = async () => {
+    if (updatingSystem) return;
+    setUpdatingSystem(true);
+    setSystemUpdateMessage(null);
+    try {
+      const res = await probeApi<SystemUpdateResponse>('/api/system/update', {
+        method: 'POST',
+      });
+      setSystemUpdateMessage(res.data.message);
+      const ver = await probeApi<SystemVersionResponse>('/api/system/version?refresh=true').catch(() => null);
+      if (ver?.data) {
+        setVersionInfo(ver.data);
+      } else {
+        setVersionInfo((prev) =>
+          prev
+            ? {
+                ...prev,
+                version: res.data.version,
+                latestVersion: res.data.latestVersion,
+                updateAvailable: false,
+                lastCheckedAt: res.data.updatedAt,
+              }
+            : null,
+        );
+      }
+    } catch (err) {
+      setSystemUpdateMessage(
+        err instanceof Error ? err.message : 'システムアップデートに失敗しました',
+      );
+    } finally {
+      setUpdatingSystem(false);
+    }
+  };
 
   const totalFavoritesCount =
     favorites.youtubeVideos.length +
     favorites.youtubeChannels.length +
     favorites.pixivIllusts.length +
-    favorites.niconicoVideos.length +
-    favorites.mangaItems.length +
-    favorites.proxyBookmarks.length;
+    favorites.mangaItems.length;
 
   const fetchSuggestions = (rawTerm: string) => {
     if (suggestTimerRef.current) window.clearTimeout(suggestTimerRef.current);
@@ -140,9 +222,7 @@ export default function App() {
     suggestTimerRef.current = window.setTimeout(async () => {
       try {
         const endpoint = `/api/suggest?platform=${encodeURIComponent(searchPlatform)}&q=${encodeURIComponent(trimmed)}`;
-        const res = await probeApi<{ suggestions?: string[] } & Partial<ProxySuggestResponse>>(
-          endpoint,
-        );
+        const res = await probeApi<{ suggestions?: string[] }>(endpoint);
         const list = (res.data.suggestions || []).filter(Boolean);
         setSuggestions(list);
         setActiveSuggestionIdx(-1);
@@ -159,22 +239,18 @@ export default function App() {
     setActiveSuggestionIdx(-1);
     setHeaderQuery(finalTerm);
 
-    if (searchPlatform === 'proxy') {
-      setProxyInitialUrl(undefined);
-      setSubmittedProxyQuery(finalTerm);
-      setActiveTab('proxy');
-    } else if (searchPlatform === 'pixiv') {
+    if (searchPlatform === 'pixiv') {
       setSubmittedPixivQuery(finalTerm);
       setActiveTab('pixiv');
-    } else if (searchPlatform === 'niconico') {
-      setSubmittedNicoQuery(finalTerm);
-      setActiveTab('niconico');
     } else if (searchPlatform === 'manga') {
       setSubmittedMangaQuery(finalTerm);
       setActiveTab('manga');
     } else if (searchPlatform === 'scratch') {
       setSubmittedScratchQuery(finalTerm);
       setActiveTab('scratch');
+    } else if (searchPlatform === 'proxy') {
+      setSubmittedProxyQuery(finalTerm);
+      setActiveTab('proxy');
     } else {
       setSubmittedYtQuery(finalTerm);
       setActiveTab('explorer');
@@ -184,7 +260,6 @@ export default function App() {
   const navigateTab = (tab: ActiveTab | PortalDestination) => {
     if (tab === 'explorer') setSubmittedYtQuery('');
     if (tab === 'pixiv') setSearchPlatform('pixiv');
-    else if (tab === 'niconico') setSearchPlatform('niconico');
     else if (tab === 'manga') setSearchPlatform('manga');
     else if (tab === 'scratch') setSearchPlatform('scratch');
     else if (tab === 'proxy') setSearchPlatform('proxy');
@@ -199,22 +274,18 @@ export default function App() {
   const handlePortalQuickSearch = (platform: PortalSearchTarget, query: string) => {
     setSearchPlatform(platform);
     setHeaderQuery(query);
-    if (platform === 'proxy') {
-      setProxyInitialUrl(undefined);
-      setSubmittedProxyQuery(query);
-      setActiveTab('proxy');
-    } else if (platform === 'pixiv') {
+    if (platform === 'pixiv') {
       setSubmittedPixivQuery(query);
       setActiveTab('pixiv');
-    } else if (platform === 'niconico') {
-      setSubmittedNicoQuery(query);
-      setActiveTab('niconico');
     } else if (platform === 'manga') {
       setSubmittedMangaQuery(query);
       setActiveTab('manga');
     } else if (platform === 'scratch') {
       setSubmittedScratchQuery(query);
       setActiveTab('scratch');
+    } else if (platform === 'proxy') {
+      setSubmittedProxyQuery(query);
+      setActiveTab('proxy');
     } else {
       setSubmittedYtQuery(query);
       setActiveTab('explorer');
@@ -251,26 +322,10 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleSelectNiconicoVideo = (contentId: string) => {
-    setSelectedNicoId(contentId);
-    setSearchPlatform('niconico');
-    setActiveTab('niconico');
-    setMobileDrawerOpen(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
   const handleOpenManga = (id: string, source: MangaSource) => {
     setSelectedMangaRef({ id, source });
     setSearchPlatform('manga');
     setActiveTab('manga');
-    setMobileDrawerOpen(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleOpenProxyBookmark = (url: string) => {
-    setProxyInitialUrl(url);
-    setSearchPlatform('proxy');
-    setActiveTab('proxy');
     setMobileDrawerOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -289,13 +344,12 @@ export default function App() {
   ];
 
   const guidePlatforms = [
-    { id: 'ai' as const, label: 'YAJU & AI', icon: Sparkles, accent: '#2563eb' },
-    { id: 'games' as const, label: 'Poki / ゲーム', icon: Gamepad2, accent: '#10b981' },
+    { id: 'ai' as const, label: '寿司AI', icon: Sparkles, accent: '#2563eb' },
+    { id: 'proxy' as const, label: '寿司Proxy', icon: Globe, accent: '#ef4444' },
+    { id: 'games' as const, label: 'ゲーム (PeteZah)', icon: Gamepad2, accent: '#10b981' },
     { id: 'pixiv' as const, label: 'Pixiv / R-18', icon: ImageIcon, accent: '#0096fa' },
-    { id: 'niconico' as const, label: 'ニコニコ動画', icon: Tv, accent: undefined },
     { id: 'manga' as const, label: '漫画 / Raw (広告なし)', icon: BookOpen, accent: '#ff0033' },
     { id: 'scratch' as const, label: 'Scratch Explorer', icon: Blocks, accent: '#f59e0b' },
-    { id: 'proxy' as const, label: '全画面プロキシブラウザ', icon: Globe, accent: '#2563eb' },
   ];
 
   const guideSystem = [
@@ -375,9 +429,8 @@ export default function App() {
               className="hidden sm:block h-11 rounded-l-full border border-r-0 border-zinc-300 dark:border-[#303030] bg-[#f8f8f8] dark:bg-[#1f1f1f] pl-3.5 pr-2 text-xs font-semibold text-[#0f0f0f] dark:text-[#f1f1f1] focus:outline-none shrink-0"
             >
               <option value="youtube">YouTube</option>
-              <option value="proxy">Web (DDG)</option>
+              <option value="proxy">寿司Proxy</option>
               <option value="pixiv">Pixiv</option>
-              <option value="niconico">ニコニコ</option>
               <option value="manga">漫画</option>
               <option value="scratch">Scratch</option>
             </select>
@@ -421,16 +474,14 @@ export default function App() {
                 onBlur={() => window.setTimeout(() => setShowSuggestions(false), 160)}
                 placeholder={
                   searchPlatform === 'proxy'
-                    ? 'DuckDuckGo 予測検索または URL...'
+                    ? 'URLまたは検索ワード (寿司Proxy)...'
                     : searchPlatform === 'pixiv'
                       ? 'Pixivタグ・作品検索...'
-                      : searchPlatform === 'niconico'
-                        ? 'ニコニコ動画・sm番号...'
-                        : searchPlatform === 'manga'
-                          ? '漫画タイトル・漫画Raw検索...'
-                          : searchPlatform === 'scratch'
-                            ? 'Scratch 作品・@ユーザー・ID...'
-                            : 'YouTube動画を検索...'
+                      : searchPlatform === 'manga'
+                        ? '漫画タイトル・漫画Raw検索...'
+                        : searchPlatform === 'scratch'
+                          ? 'Scratch 作品・@ユーザー・ID...'
+                          : 'YouTube動画を検索...'
                 }
                 className="h-11 w-full rounded-l-full sm:rounded-l-none border border-zinc-300 dark:border-[#303030] bg-white dark:bg-[#121212] pl-4 pr-9 text-sm text-[#0f0f0f] dark:text-[#f1f1f1] placeholder:text-[#606060] dark:placeholder:text-[#888888] focus:border-blue-500 focus:outline-none"
               />
@@ -653,7 +704,7 @@ export default function App() {
             })}
           </div>
 
-          {/* Section 2: Platforms (Pixiv + Niconico + Manga + Proxy) */}
+          {/* Section 2: Platforms (Pixiv + Manga + Proxy) */}
           <div className="flex flex-col gap-1 py-3 border-b border-zinc-200/70 dark:border-[#272727]">
             {sidebarExpanded && (
               <span className="px-3 pb-1 text-xs font-semibold text-[#606060] dark:text-[#aaaaaa]">
@@ -724,16 +775,15 @@ export default function App() {
         {/* iPad & Mobile Touch Bottom Navigation Bar (< 1024px) */}
         <nav
           aria-label="タッチナビゲーション"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 border-t border-zinc-200 dark:border-[#272727] bg-white/95 dark:bg-[#0f0f0f]/95 backdrop-blur-sm grid grid-cols-6"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 border-t border-zinc-200 dark:border-[#272727] bg-white/95 dark:bg-[#0f0f0f]/95 backdrop-blur-sm grid grid-cols-5"
         >
           {(
             [
               { id: 'portal' as const, label: 'ポータル', icon: LayoutGrid },
               { id: 'explorer' as const, label: 'YouTube', icon: Home },
-              { id: 'ai' as const, label: 'YAJU AI', icon: Sparkles },
+              { id: 'ai' as const, label: '寿司AI', icon: Sparkles },
+              { id: 'proxy' as const, label: '寿司Proxy', icon: Globe },
               { id: 'games' as const, label: 'ゲーム', icon: Gamepad2 },
-              { id: 'scratch' as const, label: 'Scratch', icon: Blocks },
-              { id: 'proxy' as const, label: 'ブラウザ', icon: Globe },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -763,10 +813,13 @@ export default function App() {
               onQuickSearch={handlePortalQuickSearch}
               onSelectYouTubeVideo={handleSelectVideo}
               onOpenPixivIllust={handleOpenPixivIllust}
-              onSelectNiconicoVideo={handleSelectNiconicoVideo}
               onOpenManga={handleOpenManga}
-              onOpenProxyUrl={handleOpenProxyBookmark}
               onOpenSettings={() => setSettingsOpen(true)}
+              siteStats={siteStats}
+              versionInfo={versionInfo}
+              updatingSystem={updatingSystem}
+              systemUpdateMessage={systemUpdateMessage}
+              onTriggerSystemUpdate={handleTriggerSystemUpdate}
             />
           )}
 
@@ -811,14 +864,12 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'ai' && (
-            <AiChatView onOpenProxyUrl={handleOpenProxyBookmark} />
-          )}
+          {activeTab === 'ai' && <AiChatView />}
 
-          {activeTab === 'niconico' && (
-            <NiconicoView
-              externalSearchQuery={submittedNicoQuery}
-              initialContentId={selectedNicoId}
+          {activeTab === 'proxy' && (
+            <ProxyView
+              externalQuery={submittedProxyQuery}
+              onClearExternalQuery={() => setSubmittedProxyQuery('')}
             />
           )}
 
@@ -830,31 +881,17 @@ export default function App() {
           )}
 
           {activeTab === 'scratch' && (
-            <ScratchView
-              externalSearchQuery={submittedScratchQuery}
-              onOpenProxyUrl={handleOpenProxyBookmark}
-            />
+            <ScratchView externalSearchQuery={submittedScratchQuery} />
           )}
 
-          {activeTab === 'games' && (
-            <GamesView onOpenProxyUrl={handleOpenProxyBookmark} />
-          )}
-
-          {activeTab === 'proxy' && (
-            <ProxyView
-              externalQuery={submittedProxyQuery}
-              initialUrl={proxyInitialUrl}
-            />
-          )}
+          {activeTab === 'games' && <GamesView />}
 
           {activeTab === 'favorites' && (
             <FavoritesView
               onSelectYouTubeVideo={handleSelectVideo}
               onSelectChannel={handleSelectChannel}
               onOpenPixivIllust={handleOpenPixivIllust}
-              onSelectNiconicoVideo={handleSelectNiconicoVideo}
               onOpenManga={handleOpenManga}
-              onOpenProxyUrl={handleOpenProxyBookmark}
             />
           )}
 
@@ -862,26 +899,60 @@ export default function App() {
 
           {activeTab === 'console' && <ApiConsoleView initialEndpoint={consoleEndpoint} />}
 
-          {/* Minimal Project Metadata Footer */}
-          {activeTab !== 'ai' && (
+          {/* Minimal Project Metadata + Live Telemetry Footer */}
+          {activeTab !== 'ai' && activeTab !== 'proxy' && (
             <footer className="mt-10 border-t border-zinc-200/80 dark:border-[#242428] pt-5 pb-2 flex flex-wrap items-center justify-between gap-3 text-xs text-[#606060] dark:text-[#8e8e98]">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="font-semibold text-[#0f0f0f] dark:text-[#e5e5ea]">寿司tube</span>
                 <span aria-hidden="true">·</span>
-                <span>製作者: 寿司</span>
+                <span>制作者: 寿司</span>
                 <span aria-hidden="true">·</span>
                 <span>概要: 6ch民</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono">Port 3000</span>
+                {siteStats && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                      <Eye className="h-3.5 w-3.5 text-blue-500" />
+                      <span>アクセス {siteStats.totalVisits.toLocaleString()}回</span>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                      <UserCheck className="h-3.5 w-3.5 text-purple-500" />
+                      <span>登録 {siteStats.registeredUsers.toLocaleString()}人</span>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      <span>オンライン {siteStats.activeUsers}人</span>
+                    </span>
+                  </>
+                )}
               </div>
-              <a
-                href="https://github.com/tadokorok06-code/sushi-tool-app"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-mono hover:text-[#0f0f0f] dark:hover:text-white underline-offset-2 hover:underline"
-              >
-                github.com/tadokorok06-code/sushi-tool-app
-              </a>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-mono font-semibold text-[#0f0f0f] dark:text-[#e5e5ea]">
+                  v{versionInfo?.version || '2.6.0'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleTriggerSystemUpdate}
+                  disabled={updatingSystem}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#32323a] bg-zinc-50 dark:bg-[#1a1a1f] px-2.5 py-1 text-[11px] font-semibold text-[#0f0f0f] dark:text-white hover:bg-zinc-100 dark:hover:bg-[#24242b] disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${updatingSystem ? 'animate-spin' : ''}`} />
+                  <span>{updatingSystem ? '更新中...' : '最新版にアップデート'}</span>
+                </button>
+                <a
+                  href="https://github.com/yaju114514810/YouTubeServerBeta"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono hover:text-[#0f0f0f] dark:hover:text-white underline-offset-2 hover:underline"
+                >
+                  github.com/yaju114514810/YouTubeServerBeta
+                </a>
+              </div>
             </footer>
           )}
         </main>

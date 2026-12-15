@@ -3,7 +3,6 @@ import type {
   FavoriteChannelEntry,
   FavoriteStore,
   MangaItem,
-  NiconicoVideoItem,
   PixivIllustItem,
   ProxyBookmarkEntry,
   RecommendedVideo,
@@ -16,7 +15,6 @@ const EMPTY_STORE: FavoriteStore = {
   youtubeVideos: [],
   youtubeChannels: [],
   pixivIllusts: [],
-  niconicoVideos: [],
   mangaItems: [],
   proxyBookmarks: [],
 };
@@ -31,7 +29,6 @@ export function loadFavorites(): FavoriteStore {
       youtubeVideos: Array.isArray(parsed.youtubeVideos) ? parsed.youtubeVideos : [],
       youtubeChannels: Array.isArray(parsed.youtubeChannels) ? parsed.youtubeChannels : [],
       pixivIllusts: Array.isArray(parsed.pixivIllusts) ? parsed.pixivIllusts : [],
-      niconicoVideos: Array.isArray(parsed.niconicoVideos) ? parsed.niconicoVideos : [],
       mangaItems: Array.isArray(parsed.mangaItems) ? parsed.mangaItems : [],
       proxyBookmarks: Array.isArray(parsed.proxyBookmarks) ? parsed.proxyBookmarks : [],
     };
@@ -79,16 +76,6 @@ export function toggleFavoritePixivIllust(illust: PixivIllustItem): boolean {
     ? store.pixivIllusts.filter((p) => p.id !== illust.id)
     : [illust, ...store.pixivIllusts].slice(0, 300);
   saveFavorites({ ...store, pixivIllusts: nextList });
-  return !exists;
-}
-
-export function toggleFavoriteNiconicoVideo(video: NiconicoVideoItem): boolean {
-  const store = loadFavorites();
-  const exists = store.niconicoVideos.some((v) => v.contentId === video.contentId);
-  const nextList = exists
-    ? store.niconicoVideos.filter((v) => v.contentId !== video.contentId)
-    : [video, ...store.niconicoVideos].slice(0, 200);
-  saveFavorites({ ...store, niconicoVideos: nextList });
   return !exists;
 }
 

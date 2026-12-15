@@ -1,6 +1,6 @@
 {
-  "name": "寿司tube — YouTube・Pixiv・ニコニコ・漫画・YAJU & AI・高速プロキシ",
-  "description": "寿司tube — 15サーバーYouTube再生・GoogleVideo/Drive保存・Pixiv(R-18)・ニコニコ動画5サーバー・漫画リーダー(wsrv.nl/i0.wp.com対応)・YAJU & AI・5サーバー高速プロキシ・Scratchエクスプローラー統合アプリ",
+  "name": "寿司tube — YouTube・Pixiv・漫画・YAJU & AI・PeteZahゲーム",
+  "description": "寿司tube — YouTube再生・GoogleVideo/Drive保存・Pixiv(R-18)・漫画リーダー(wsrv.nl/i0.wp.com対応)・YAJU & AI & 制作スタジオ・Scratch・PeteZahゲーム統合プラットフォーム",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

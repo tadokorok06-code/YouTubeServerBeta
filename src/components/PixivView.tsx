@@ -775,7 +775,7 @@ export function PixivView({
                         {selectedDetail.userName}
                       </span>
                       <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa] tabular-nums">
-                        ♥ {selectedDetail.likeCount.toLocaleString()} · 閲覧{' '}
+                        いいね {selectedDetail.likeCount.toLocaleString()} · 閲覧{' '}
                         {(selectedDetail.viewCount || 0).toLocaleString()}
                       </span>
                     </div>

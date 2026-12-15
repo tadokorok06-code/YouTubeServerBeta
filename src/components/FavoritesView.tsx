@@ -5,19 +5,15 @@ import {
   Image as ImageIcon,
   Play,
   Search,
-  Star,
   Trash2,
-  Tv,
   Users,
 } from 'lucide-react';
 import type { MangaSource } from '../types/invidious';
 import { formatDuration, toProxyImageUrl } from '../lib/api';
 import {
   clearAllFavorites,
-  removeProxyBookmark,
   toggleFavoriteChannel,
   toggleFavoriteManga,
-  toggleFavoriteNiconicoVideo,
   toggleFavoritePixivIllust,
   toggleFavoriteYouTubeVideo,
   useFavorites,
@@ -27,20 +23,16 @@ interface FavoritesViewProps {
   onSelectYouTubeVideo: (videoId: string) => void;
   onSelectChannel: (channelId: string) => void;
   onOpenPixivIllust: (illustId: string) => void;
-  onSelectNiconicoVideo: (contentId: string) => void;
   onOpenManga: (id: string, source: MangaSource) => void;
-  onOpenProxyUrl: (url: string) => void;
 }
 
-type FavTab = 'youtube' | 'channels' | 'pixiv' | 'niconico' | 'manga' | 'bookmarks';
+type FavTab = 'youtube' | 'channels' | 'pixiv' | 'manga';
 
 export function FavoritesView({
   onSelectYouTubeVideo,
   onSelectChannel,
   onOpenPixivIllust,
-  onSelectNiconicoVideo,
   onOpenManga,
-  onOpenProxyUrl,
 }: FavoritesViewProps) {
   const store = useFavorites();
   const [tab, setTab] = useState<FavTab>('youtube');
@@ -80,18 +72,6 @@ export function FavoritesView({
     [store.pixivIllusts, q],
   );
 
-  const filteredNico = useMemo(
-    () =>
-      store.niconicoVideos.filter(
-        (n) =>
-          !q ||
-          n.title.toLowerCase().includes(q) ||
-          (n.userName || '').toLowerCase().includes(q) ||
-          n.contentId.toLowerCase().includes(q),
-      ),
-    [store.niconicoVideos, q],
-  );
-
   const filteredManga = useMemo(
     () =>
       store.mangaItems.filter(
@@ -104,21 +84,11 @@ export function FavoritesView({
     [store.mangaItems, q],
   );
 
-  const filteredBookmarks = useMemo(
-    () =>
-      store.proxyBookmarks.filter(
-        (b) => !q || b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q),
-      ),
-    [store.proxyBookmarks, q],
-  );
-
   const totalCount =
     store.youtubeVideos.length +
     store.youtubeChannels.length +
     store.pixivIllusts.length +
-    store.niconicoVideos.length +
-    store.mangaItems.length +
-    store.proxyBookmarks.length;
+    store.mangaItems.length;
 
   return (
     <div className="flex flex-col gap-6">
@@ -164,9 +134,7 @@ export function FavoritesView({
             { id: 'youtube', label: `YouTube (${store.youtubeVideos.length})`, icon: Play },
             { id: 'channels', label: `チャンネル (${store.youtubeChannels.length})`, icon: Users },
             { id: 'pixiv', label: `Pixiv (${store.pixivIllusts.length})`, icon: ImageIcon },
-            { id: 'niconico', label: `ニコニコ (${store.niconicoVideos.length})`, icon: Tv },
-            { id: 'manga', label: `エロ漫画 (${store.mangaItems.length})`, icon: BookOpen },
-            { id: 'bookmarks', label: `プロキシBM (${store.proxyBookmarks.length})`, icon: Star },
+            { id: 'manga', label: `漫画 (${store.mangaItems.length})`, icon: BookOpen },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -358,63 +326,7 @@ export function FavoritesView({
         )
       )}
 
-      {/* Tab 4: Niconico */}
-      {tab === 'niconico' && (
-        filteredNico.length === 0 ? (
-          <div className="rounded-2xl bg-[#f2f2f2] dark:bg-[#1f1f1f] py-14 text-center text-sm text-[#606060] dark:text-[#aaaaaa]">
-            お気に入りのニコニコ動画はありません。
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-            {filteredNico.map((v) => (
-              <div
-                key={v.contentId}
-                className="group flex flex-col gap-2.5 rounded-xl bg-[#f9f9f9] dark:bg-[#1a1a1a] p-2.5 border border-zinc-200/70 dark:border-[#2a2a2a]"
-              >
-                <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-black">
-                  <button
-                    type="button"
-                    onClick={() => onSelectNiconicoVideo(v.contentId)}
-                    className="h-full w-full block"
-                  >
-                    <img
-                      src={toProxyImageUrl(v.thumbnailUrl)}
-                      alt={v.title}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover group-hover:scale-[1.02] transition-transform"
-                    />
-                  </button>
-                  <span className="absolute bottom-1.5 right-1.5 rounded bg-black/80 px-1.5 py-0.5 text-[11px] font-semibold text-white tabular-nums">
-                    {formatDuration(v.lengthSeconds)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => toggleFavoriteNiconicoVideo(v)}
-                    title="お気に入り解除"
-                    className="absolute top-2 right-2 flex h-9 w-9 items-center justify-center rounded-full bg-black/75 text-[#ff0033]"
-                  >
-                    <Heart className="h-4 w-4 fill-[#ff0033]" />
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onSelectNiconicoVideo(v.contentId)}
-                  className="text-left text-sm font-semibold text-[#0f0f0f] dark:text-[#f1f1f1] line-clamp-2 hover:text-blue-500"
-                >
-                  {v.title}
-                </button>
-                <div className="flex items-center justify-between text-xs text-[#606060] dark:text-[#aaaaaa] tabular-nums">
-                  <span className="font-mono">{v.contentId}</span>
-                  <span>{v.viewCount.toLocaleString()} 再生</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )
-      )}
-
-      {/* Tab 5: Manga */}
+      {/* Tab 4: Manga */}
       {tab === 'manga' && (
         filteredManga.length === 0 ? (
           <div className="rounded-2xl bg-[#f2f2f2] dark:bg-[#1f1f1f] py-14 text-center text-sm text-[#606060] dark:text-[#aaaaaa]">
@@ -460,66 +372,6 @@ export function FavoritesView({
                 <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa]">
                   {m.sourceLabel}
                 </span>
-              </div>
-            ))}
-          </div>
-        )
-      )}
-
-      {/* Tab 6: Proxy Bookmarks */}
-      {tab === 'bookmarks' && (
-        filteredBookmarks.length === 0 ? (
-          <div className="rounded-2xl bg-[#f2f2f2] dark:bg-[#1f1f1f] py-14 text-center text-sm text-[#606060] dark:text-[#aaaaaa]">
-            プロキシのブックマークはありません。プロキシタブの★ボタンから保存できます。
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {filteredBookmarks.map((bm) => (
-              <div
-                key={bm.url}
-                className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-[#2a2a2a] bg-white dark:bg-[#1a1a1a] p-4"
-              >
-                <button
-                  type="button"
-                  onClick={() => onOpenProxyUrl(bm.url)}
-                  className="flex items-center gap-3 min-w-0 flex-1 text-left"
-                >
-                  <img
-                    src={toProxyImageUrl(
-                      `https://www.google.com/s2/favicons?domain=${encodeURIComponent(
-                        (() => {
-                          try {
-                            return new URL(bm.url).hostname;
-                          } catch {
-                            return 'example.com';
-                          }
-                        })(),
-                      )}&sz=32`,
-                      2,
-                    )}
-                    alt=""
-                    loading="lazy"
-                    className="h-5 w-5 rounded shrink-0 bg-[#f2f2f2] dark:bg-[#272727]"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                  />
-                  <div className="flex flex-col min-w-0">
-                    <span className="font-semibold text-sm text-[#0f0f0f] dark:text-white truncate">
-                      {bm.title}
-                    </span>
-                    <span className="font-mono text-xs text-[#606060] dark:text-[#aaaaaa] truncate">
-                      {bm.url}
-                    </span>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => removeProxyBookmark(bm.url)}
-                  className="min-h-[38px] rounded-full bg-[#f2f2f2] dark:bg-[#272727] px-3.5 text-xs font-medium hover:text-red-500 shrink-0"
-                >
-                  削除
-                </button>
               </div>
             ))}
           </div>
