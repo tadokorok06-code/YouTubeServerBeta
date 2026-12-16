@@ -21,6 +21,11 @@ import dns from 'dns/promises';
 import net from 'net';
 import type {
   AdaptiveFormat,
+  AdultListResponse,
+  AdultVideoDetail,
+  AdultVideoItem,
+  AdultVideoSource,
+  AdultVideoStreamQuality,
   AiAttachment,
   AiBuilderFile,
   AiBuilderResponse,
@@ -63,6 +68,10 @@ import type {
   MangaListResponse,
   MangaRankingCategory,
   MangaSource,
+  NiconicoCommentItem,
+  NiconicoListResponse,
+  NiconicoVideoItem,
+  NiconicoWatchDetail,
   PersonalizedFeedResponse,
   PixivAgeMode,
   PixivIllustDetail,
@@ -97,6 +106,9 @@ import type {
   VideoResponse,
   VideoThumbnail,
   WatchHistoryEntry,
+  XRankingPeriod,
+  XRankingResponse,
+  XRankingVideoItem,
   YouTubeAuthStatus,
 } from './src/types/invidious.ts';
 
@@ -5525,6 +5537,144 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // 6a. GET /api/v1/shorts (YouTube Shorts Feed & Search)
+  app.get('/api/v1/shorts', async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    const category = String(req.query.category || 'all').toLowerCase();
+    const refresh = req.query.refresh === 'true';
+    const cacheKey = `shorts:v1:${category}:${q.toLowerCase()}`;
+
+    if (!refresh) {
+      const cached = cacheGet<SearchVideoItem[]>(cacheKey);
+      if (cached.hit && !cached.stale && Array.isArray(cached.data)) {
+        res.setHeader('X-Cache', 'HIT');
+        res.json(cached.data);
+        return;
+      }
+    }
+
+    const catQueries: Record<string, string> = {
+      all: '#shorts 日本 話題 バズ',
+      music: '#shorts 音楽 歌ってみた ダンス',
+      gaming: '#shorts ゲーム 実況 クリップ',
+      comedy: '#shorts 面白い コント アニメ',
+      jp: '#shorts トレンド 日本語',
+    };
+    const searchQuery = q ? `${q} #shorts` : (catQueries[category] || catQueries.all);
+
+    try {
+      const items: SearchVideoItem[] = [];
+      const seenIds = new Set<string>();
+
+      const pushShort = (it: SearchVideoItem) => {
+        if (!it.videoId || seenIds.has(it.videoId)) return;
+        seenIds.add(it.videoId);
+        items.push(it);
+      };
+
+      const [ytHtmlRes, innertubeRes] = await Promise.allSettled([
+        proxiedFetch(
+          `https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}&sp=EgIYAQ%253D%253D`,
+          {
+            headers: {
+              'User-Agent': PRIVACY_USER_AGENTS[0],
+              'Accept-Language': 'ja-JP,ja;q=0.9,en-US;q=0.8',
+            },
+            signal: AbortSignal.timeout(5500),
+          },
+        ).then(async (r) => (r.ok ? r.text() : '')),
+        getYt().then((yt) =>
+          yt.search(searchQuery, { type: 'video' }),
+        ),
+      ]);
+
+      // Extract reelWatchEndpoint IDs + accessibility titles from YT Shorts search page
+      if (ytHtmlRes.status === 'fulfilled' && ytHtmlRes.value) {
+        const html = ytHtmlRes.value;
+        const lockupRe = /"reelWatchEndpoint":\{"videoId":"([a-zA-Z0-9_-]{11})"[\s\S]{0,900}?"accessibilityText":"([^"]+)"/g;
+        let lm: RegExpExecArray | null;
+        while ((lm = lockupRe.exec(html)) !== null) {
+          const vid = lm[1];
+          const accRaw = decodeHtmlEntitiesDeep(lm[2]).replace(/\\"/g, '"').trim();
+          const titleClean = accRaw
+            .replace(/,\s*(?:[\d,.]+\s*(?:万|億)?\s*回視聴|[\d,.]+\s*[KMB]?\s*views?|再生).*$/i, '')
+            .replace(/\s*-\s*ショート動画を再生.*$/i, '')
+            .trim();
+          pushShort({
+            type: 'video',
+            videoId: vid,
+            title: titleClean || `YouTube ショート (${vid})`,
+            author: 'YouTube Shorts',
+            authorId: '',
+            authorUrl: '',
+            description: '',
+            descriptionHtml: '',
+            viewCountText: 'Shorts',
+            published: 0,
+            lengthSeconds: 45,
+            liveNow: false,
+            viewCount: 0,
+            publishedText: 'Shorts',
+            videoThumbnails: [
+              { quality: 'hqdefault', url: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`, width: 480, height: 360 },
+              { quality: 'mqdefault', url: `https://i.ytimg.com/vi/${vid}/mqdefault.jpg`, width: 320, height: 180 },
+            ],
+          });
+          if (items.length >= 24) break;
+        }
+        // Fallback plain reelWatchEndpoint scan if accessibilityText didn't match nearby
+        if (items.length < 12) {
+          const plainRe = /"reelWatchEndpoint":\{"videoId":"([a-zA-Z0-9_-]{11})"/g;
+          let pm: RegExpExecArray | null;
+          while ((pm = plainRe.exec(html)) !== null) {
+            const vid = pm[1];
+            pushShort({
+              type: 'video',
+              videoId: vid,
+              title: q ? `${q} #Shorts` : 'YouTube ショート動画',
+              author: 'YouTube Shorts',
+              authorId: '',
+              authorUrl: '',
+              description: '',
+              descriptionHtml: '',
+              viewCountText: 'Shorts',
+              published: 0,
+              lengthSeconds: 40,
+              liveNow: false,
+              viewCount: 0,
+              publishedText: 'Shorts',
+              videoThumbnails: [
+                { quality: 'mqdefault', url: `https://i.ytimg.com/vi/${vid}/mqdefault.jpg`, width: 320, height: 180 },
+              ],
+            });
+            if (items.length >= 24) break;
+          }
+        }
+      }
+
+      if (innertubeRes.status === 'fulfilled' && innertubeRes.value) {
+        for (const v of innertubeRes.value.videos || []) {
+          const mapped = mapRawVideoItem(v);
+          if (!mapped) continue;
+          if (mapped.lengthSeconds > 0 && mapped.lengthSeconds <= 75) {
+            pushShort(mapped);
+          }
+          if (items.length >= 30) break;
+        }
+      }
+
+      const finalItems = items.slice(0, 28);
+      await hydrateBase64Thumbnails(finalItems, 'mqdefault');
+      if (finalItems.length > 0) {
+        cacheSet(cacheKey, finalItems, 180_000, 'youtube-shorts');
+      }
+      res.setHeader('X-Cache', 'MISS');
+      res.json(finalItems);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'ショート動画の取得に失敗しました' });
+    }
+  });
+
   // 6b. GET /api/v1/related/:id (Dedicated Related Videos with Base64 thumbnails)
   app.get('/api/v1/related/:id', async (req, res) => {
     const videoId = String(req.params.id || '').trim();
@@ -6537,30 +6687,89 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // 12b. GET /api/v1/stream/hls-proxy (Native HLS .m3u8 manifest & segment proxy)
+  // 12b. GET /api/v1/stream/hls-proxy (Native HLS .m3u8 manifest & segment proxy with Referer relay)
+  const hlsCookieSessions = new Map<
+    string,
+    { cookie: string; allowedHostSuffix: string; expiresAt: number }
+  >();
+  function registerHlsCookieSession(cookie: string, allowedHostSuffix: string): string {
+    const clean = cookie.trim();
+    if (!clean) return '';
+    const now = Date.now();
+    for (const [k, v] of hlsCookieSessions.entries()) {
+      if (v.expiresAt < now || hlsCookieSessions.size > 400) hlsCookieSessions.delete(k);
+    }
+    const token = crypto.createHash('sha1').update(`${clean}|${allowedHostSuffix}`).digest('hex').slice(0, 16);
+    hlsCookieSessions.set(token, {
+      cookie: clean,
+      allowedHostSuffix: allowedHostSuffix.toLowerCase(),
+      expiresAt: now + 3_600_000,
+    });
+    return token;
+  }
+
   app.get('/api/v1/stream/hls-proxy', async (req, res) => {
     const rawTarget = String(req.query.url || '').trim();
+    const customRef = String(req.query.ref || '').trim();
+    const cookieKey = String(req.query.ck || '').trim();
     if (!rawTarget) {
       res.status(400).json({ error: 'url parameter required' });
       return;
     }
     let targetUrl: URL;
     try {
-      targetUrl = new URL(rawTarget);
+      targetUrl = await assertSafeExternalUrl(rawTarget);
     } catch {
-      res.status(400).json({ error: 'Invalid HLS URL' });
-      return;
-    }
-    if (targetUrl.protocol !== 'https:' || isPrivateOrLocalHostname(targetUrl.hostname)) {
-      res.status(403).json({ error: 'Blocked HLS upstream host' });
+      res.status(403).json({ error: 'Blocked or invalid HLS upstream host' });
       return;
     }
 
+    let safeRef = '';
+    if (customRef && /^https?:\/\//i.test(customRef)) {
+      try {
+        const parsedRef = await assertSafeExternalUrl(customRef);
+        safeRef = parsedRef.toString();
+      } catch {
+        safeRef = '';
+      }
+    }
+
+    const cookieSession = cookieKey ? hlsCookieSessions.get(cookieKey) : undefined;
+    const validCookieKey =
+      cookieSession && cookieSession.expiresAt > Date.now() ? cookieKey : '';
+
+    const buildProxyLink = (absUrl: string): string => {
+      const refPart = safeRef ? `&ref=${encodeURIComponent(safeRef)}` : '';
+      const ckPart = validCookieKey ? `&ck=${encodeURIComponent(validCookieKey)}` : '';
+      return `/api/v1/stream/hls-proxy?url=${encodeURIComponent(absUrl)}${refPart}${ckPart}`;
+    };
+
     try {
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent': PRIVACY_USER_AGENTS[0],
+        Accept: '*/*',
+      };
+      if (safeRef) {
+        upstreamHeaders['Referer'] = safeRef;
+        try {
+          upstreamHeaders['Origin'] = new URL(safeRef).origin;
+        } catch {
+          // ignore
+        }
+      }
+      if (
+        cookieSession &&
+        cookieSession.expiresAt > Date.now() &&
+        targetUrl.hostname.toLowerCase().endsWith(cookieSession.allowedHostSuffix)
+      ) {
+        upstreamHeaders['Cookie'] = cookieSession.cookie;
+      }
+      if (typeof req.headers.range === 'string') {
+        upstreamHeaders['Range'] = req.headers.range;
+      }
+
       const upstream = await proxiedFetch(targetUrl.toString(), {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
-        },
+        headers: upstreamHeaders,
         signal: AbortSignal.timeout(15000),
       });
       if (!upstream.ok) {
@@ -6568,29 +6777,43 @@ async function startServer(): Promise<void> {
         return;
       }
       const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-      if (ct.includes('mpegurl') || targetUrl.pathname.endsWith('.m3u8')) {
-        const text = await upstream.text();
-        const rewritten = text
-          .split('\n')
-          .map((line) => {
-            const trimmed = line.trim();
-            if (!trimmed || trimmed.startsWith('#')) {
-              return line.replace(/URI="([^"]+)"/g, (_m, uri) => {
-                const abs = new URL(uri, targetUrl).toString();
-                return `URI="/api/v1/stream/hls-proxy?url=${encodeURIComponent(abs)}"`;
-              });
-            }
-            const abs = new URL(trimmed, targetUrl).toString();
-            return `/api/v1/stream/hls-proxy?url=${encodeURIComponent(abs)}`;
-          })
-          .join('\n');
-        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-        res.setHeader('Cache-Control', 'no-store');
-        res.send(rewritten);
-        return;
+      const looksLikeM3u8 =
+        ct.includes('mpegurl') ||
+        targetUrl.pathname.toLowerCase().includes('.m3u8');
+
+      if (looksLikeM3u8 || ct.includes('text/plain') || ct === '' || ct.includes('octet-stream')) {
+        if (looksLikeM3u8) {
+          const text = await upstream.text();
+          const rewritten = text
+            .split('\n')
+            .map((line) => {
+              const trimmed = line.trim();
+              if (!trimmed || trimmed.startsWith('#')) {
+                return line.replace(/URI="([^"]+)"/g, (_m, uri) => {
+                  const abs = new URL(uri, targetUrl).toString();
+                  return `URI="${buildProxyLink(abs)}"`;
+                });
+              }
+              const abs = new URL(trimmed, targetUrl).toString();
+              return buildProxyLink(abs);
+            })
+            .join('\n');
+          res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.send(rewritten);
+          return;
+        }
       }
 
+      res.status(upstream.status);
       if (ct) res.setHeader('Content-Type', ct);
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+      const cl = upstream.headers.get('content-length');
+      const cr = upstream.headers.get('content-range');
+      if (cl) res.setHeader('Content-Length', cl);
+      if (cr) res.setHeader('Content-Range', cr);
       if (!upstream.body) {
         res.end();
         return;
@@ -6638,33 +6861,105 @@ async function startServer(): Promise<void> {
       (!fs.existsSync(playlistFile) || !fs.readFileSync(playlistFile, 'utf8').includes('.ts'));
 
     if (needsBuild) {
+      const probeStreamOk = async (u?: string | null): Promise<boolean> => {
+        if (!u || !/^https?:\/\//i.test(u)) return false;
+        try {
+          const r = await fetch(u, {
+            headers: { Range: 'bytes=0-63', 'User-Agent': ANUBIS_UA },
+            signal: AbortSignal.timeout(2500),
+          });
+          r.body?.cancel().catch(() => {});
+          return r.ok || r.status === 206;
+        } catch {
+          return false;
+        }
+      };
+
       let video = cacheGet<VideoResponse>(`video:${id}`).data;
-      if (!video || (!video.adaptiveFormats?.length && !video.formatStreams?.length)) {
-        video = await fetchVideoFull(id).catch(() => video);
-        if (video) cacheSet(`video:${id}`, video, 300_000, video.upstreamSource || 'kuro-companion');
+      const collectAdaptive = (v?: Partial<VideoResponse> | null) =>
+        (v?.adaptiveFormats || [])
+          .filter((f) => f.type?.startsWith('video/') && f.url)
+          .filter((f) => (parseInt(f.qualityLabel || '0', 10) || 0) <= maxHeight)
+          .sort((a, b) => {
+            const hDiff = (parseInt(b.qualityLabel || '0', 10) || 0) - (parseInt(a.qualityLabel || '0', 10) || 0);
+            if (hDiff !== 0) return hDiff;
+            const aH264 = /avc1/i.test((a.type || '') + (a.encoding || '')) ? 1 : 0;
+            const bH264 = /avc1/i.test((b.type || '') + (b.encoding || '')) ? 1 : 0;
+            return bH264 - aH264;
+          });
+
+      const pickFromVideo = async (v?: Partial<VideoResponse> | null) => {
+        if (!v) return null;
+        const vTracks = collectAdaptive(v);
+        const h264 = vTracks.find((f) => /avc1/i.test((f.type || '') + (f.encoding || '')));
+        const aTracks = sortAudioTracks(v.adaptiveFormats || [], false);
+        const progs = (v.formatStreams || []).filter((f) => f.url);
+
+        const preferredAdaptV = maxHeight >= 1440 ? (vTracks[0] || h264) : (h264 || vTracks[0]);
+        const preferredAdaptA = aTracks[0];
+        const [adaptVOk, adaptAOk, ...progOks] = await Promise.all([
+          preferredAdaptV?.url ? probeStreamOk(preferredAdaptV.url) : Promise.resolve(false),
+          preferredAdaptA?.url ? probeStreamOk(preferredAdaptA.url) : Promise.resolve(false),
+          ...progs.slice(0, 3).map((p) => probeStreamOk(p.url)),
+        ]);
+
+        if (adaptVOk && adaptAOk && preferredAdaptV && preferredAdaptA) {
+          return {
+            pickedVideo: preferredAdaptV,
+            pickedAudio: preferredAdaptA,
+            isProg: false,
+          };
+        }
+        const okProgIdx = progOks.findIndex(Boolean);
+        if (okProgIdx >= 0 && progs[okProgIdx]) {
+          return {
+            pickedVideo: progs[okProgIdx],
+            pickedAudio: null,
+            isProg: true,
+          };
+        }
+        return null;
+      };
+
+      let chosen = await pickFromVideo(video);
+      if (!chosen) {
+        const settled = await Promise.allSettled([
+          fetchExternalApi1InvidiousStreams(id, 2800),
+          fetchVideoViaExternalProxy(id, true, 2800),
+          fetchExternalApi4MuratubeStreams(id, 2800),
+          fetchSushiHybridStreams(id),
+          fetchVideoFull(id),
+        ]);
+        const poolProgs: FormatStream[] = [];
+        const poolAdapts: AdaptiveFormat[] = [];
+        for (const s of settled) {
+          if (s.status !== 'fulfilled' || !s.value) continue;
+          const val = s.value as Partial<VideoResponse>;
+          if (Array.isArray(val.formatStreams)) poolProgs.push(...val.formatStreams);
+          if (Array.isArray(val.adaptiveFormats)) poolAdapts.push(...val.adaptiveFormats);
+        }
+        if (poolProgs.length > 0 || poolAdapts.length > 0) {
+          chosen = await pickFromVideo({ formatStreams: poolProgs, adaptiveFormats: poolAdapts });
+          if (chosen && (!video || !video.formatStreams?.length)) {
+            video = {
+              ...(video || ({} as VideoResponse)),
+              videoId: id,
+              formatStreams: poolProgs,
+              adaptiveFormats: poolAdapts,
+            } as VideoResponse;
+          }
+        }
       }
 
-      const vTracks = (video?.adaptiveFormats || [])
-        .filter((f) => f.type.startsWith('video/') && f.url)
-        .filter((f) => (parseInt(f.qualityLabel || '0', 10) || 0) <= maxHeight)
-        .sort((a, b) => {
-          const hDiff = (parseInt(b.qualityLabel || '0', 10) || 0) - (parseInt(a.qualityLabel || '0', 10) || 0);
-          if (hDiff !== 0) return hDiff;
-          const aH264 = /avc1/i.test(a.type + a.encoding) ? 1 : 0;
-          const bH264 = /avc1/i.test(b.type + b.encoding) ? 1 : 0;
-          return bH264 - aH264;
-        });
-      const h264Adaptive = vTracks.find(
-        (f) => f.encoding.toLowerCase().includes('avc1') || f.type.toLowerCase().includes('avc1'),
-      );
-      const aTracks = sortAudioTracks(video?.adaptiveFormats || [], false);
-      const prog = video?.formatStreams?.find((f) => f.container === 'mp4' && f.url) || video?.formatStreams?.[0];
-
-      const pickedVideo = maxHeight >= 1440 ? (vTracks[0] || h264Adaptive || prog) : (h264Adaptive || vTracks[0] || prog);
+      const pickedVideo = chosen?.pickedVideo;
       const vUrl = pickedVideo?.url || companionStreamUrl(id, '18');
-      const needsTranscode = Boolean(pickedVideo && !/avc1/i.test((pickedVideo.type || '') + (pickedVideo.encoding || '')) && pickedVideo !== prog);
-      const aPicked = pickedVideo !== prog && aTracks[0] ? aTracks[0] : null;
-      const aUrl = aPicked?.url || null;
+      const isDirectCopyProg = Boolean(chosen?.isProg || !pickedVideo);
+      const needsTranscode = Boolean(
+        pickedVideo &&
+          !chosen?.isProg &&
+          !/avc1/i.test((pickedVideo.type || '') + (pickedVideo.encoding || '')),
+      );
+      const aUrl = !isDirectCopyProg ? chosen?.pickedAudio?.url || null : null;
 
       if (!vUrl || !FFMPEG_AVAILABLE) {
         res.status(404).json({ error: 'HLS source streams unavailable' });
@@ -6708,11 +7003,9 @@ async function startServer(): Promise<void> {
         '-max_muxing_queue_size', '2048',
         '-c:v', needsTranscode ? 'libx264' : 'copy',
         ...(needsTranscode ? ['-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-g', '48', '-sc_threshold', '0', '-crf', '22'] : []),
-        '-af', 'aresample=async=1:min_hard_comp=0.100:first_pts=0',
-        '-c:a', 'aac',
-        '-b:a', '192k',
-        '-ar', '48000',
-        '-ac', '2',
+        ...(isDirectCopyProg
+          ? ['-c:a', 'copy']
+          : ['-af', 'aresample=async=1:min_hard_comp=0.100:first_pts=0', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2']),
         '-hls_time', '2',
         '-hls_list_size', '0',
         '-hls_playlist_type', 'event',
@@ -6769,6 +7062,117 @@ async function startServer(): Promise<void> {
     const file = String(req.params.file || '');
     const maxH = parseRequestedHeight(req.query.maxHeight || req.query.q, 1080);
     await serveHlsFile(id, file, `/api/v1/stream/hls-gen/${encodeURIComponent(id)}`, res, maxH);
+  });
+
+  // 12c-2. Generic On-Demand FFmpeg Remote MP4 -> HLS Remuxer (for X Video Ranking etc.)
+  const remoteHlsTargets = new Map<string, { url: string; referer: string; expiresAt: number }>();
+  const activeRemoteHlsJobs = new Map<string, { dir: string; startedAt: number }>();
+
+  function registerRemoteHlsSource(url: string, referer = ''): string {
+    const clean = url.trim();
+    const hash = crypto.createHash('sha1').update(`${clean}|${referer}`).digest('hex').slice(0, 18);
+    const now = Date.now();
+    if (remoteHlsTargets.size > 600) {
+      for (const [k, v] of remoteHlsTargets.entries()) {
+        if (v.expiresAt < now || remoteHlsTargets.size > 500) remoteHlsTargets.delete(k);
+      }
+    }
+    remoteHlsTargets.set(hash, { url: clean, referer, expiresAt: now + 7_200_000 });
+    return `/api/v1/stream/remote-hls/${hash}/index.m3u8`;
+  }
+
+  app.get('/api/v1/stream/remote-hls/:hash/:file', async (req, res) => {
+    const hash = String(req.params.hash || '').replace(/[^a-f0-9]/gi, '');
+    const file = String(req.params.file || '');
+    if (!hash || !/^(index\.m3u8|seg_\d{4}\.ts)$/.test(file)) {
+      res.status(400).json({ error: 'Invalid remote HLS request' });
+      return;
+    }
+    const target = remoteHlsTargets.get(hash);
+    if (!target || !FFMPEG_AVAILABLE) {
+      res.status(404).json({ error: 'HLS target not found or expired' });
+      return;
+    }
+
+    const hlsDir = path.join('/tmp/sushitube-remote-hls', hash);
+    const targetFile = path.join(hlsDir, file);
+    const playlistFile = path.join(hlsDir, 'index.m3u8');
+
+    const needsBuild =
+      file === 'index.m3u8' &&
+      !activeRemoteHlsJobs.has(hash) &&
+      (!fs.existsSync(playlistFile) || !fs.readFileSync(playlistFile, 'utf8').includes('.ts'));
+
+    if (needsBuild) {
+      try {
+        await assertSafeExternalUrl(target.url);
+      } catch {
+        res.status(403).end();
+        return;
+      }
+      fs.mkdirSync(hlsDir, { recursive: true });
+      for (const old of fs.readdirSync(hlsDir)) {
+        fs.rmSync(path.join(hlsDir, old), { force: true });
+      }
+      const args: string[] = [
+        '-loglevel', 'error',
+        '-reconnect', '1',
+        '-reconnect_streamed', '1',
+        '-user_agent', PRIVACY_USER_AGENTS[0],
+        ...(target.referer ? ['-headers', `Referer: ${target.referer}\r\n`] : []),
+        '-i', target.url,
+        '-c:v', 'copy',
+        '-c:a', 'copy',
+        '-hls_time', '2',
+        '-hls_list_size', '0',
+        '-hls_playlist_type', 'event',
+        '-hls_flags', 'temp_file',
+        '-hls_segment_filename', path.join(hlsDir, 'seg_%04d.ts'),
+        playlistFile,
+      ];
+      activeRemoteHlsJobs.set(hash, { dir: hlsDir, startedAt: Date.now() });
+      const ff = spawn(FFMPEG_BIN, args);
+      ff.on('exit', () => {
+        setTimeout(() => activeRemoteHlsJobs.delete(hash), 600_000);
+      });
+      ff.on('error', () => activeRemoteHlsJobs.delete(hash));
+    }
+
+    if (file === 'index.m3u8') {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(targetFile) && fs.readFileSync(targetFile, 'utf8').includes('.ts')) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 90));
+      }
+      if (!fs.existsSync(targetFile)) {
+        res.status(504).json({ error: 'HLS generation timeout' });
+        return;
+      }
+      const rawPlaylist = fs.readFileSync(targetFile, 'utf8');
+      const rewritten = rawPlaylist
+        .split('\n')
+        .map((line) =>
+          line.trim().endsWith('.ts')
+            ? `/api/v1/stream/remote-hls/${encodeURIComponent(hash)}/${line.trim()}`
+            : line,
+        )
+        .join('\n');
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.send(rewritten);
+      return;
+    }
+
+    if (!fs.existsSync(targetFile)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'video/mp2t');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    fs.createReadStream(targetFile).pipe(res);
   });
 
   // 12d. GET /api/v1/download/:id (Video & Audio File Download: MP4 Mux / Progressive MP4 / Audio)
@@ -11898,6 +12302,13 @@ async function startServer(): Promise<void> {
       'cdn.rawkuma.com',
       'rawkuma.com',
       'wp.com',
+      'imgur.com',
+      'catbox.moe',
+      'mangadex.org',
+      'googleusercontent.com',
+      'b-cdn.net',
+      'cloudinary.com',
+      'twimg.com',
     ];
     const hostOk = allowedMangaHosts.some((d) => parsed.hostname === d || parsed.hostname.endsWith(`.${d}`));
     if (!hostOk) {
@@ -11905,7 +12316,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const cacheKey = `mnga:v4:${cdnMode}:${crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 16)}`;
+    const cacheKey = `mnga:v5:${cdnMode}:${crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 16)}`;
     const cached = cacheGet<{ buf: Buffer; ct: string }>(cacheKey);
     if (cached.hit && cached.data) {
       res.setHeader('Content-Type', cached.data.ct);
@@ -11915,39 +12326,46 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    if (cdnMode !== 'local') {
+    const tryCdnRelay = async (mode: string): Promise<{ buf: Buffer; ct: string } | null> => {
       const targetStr = parsed.toString();
       const withoutProto = targetStr.replace(/^https?:\/\//i, '');
       const cdnUrl =
-        cdnMode === 'wsrv'
+        mode === 'wsrv'
           ? `https://wsrv.nl/?url=${encodeURIComponent(targetStr)}&n=-1`
-          : cdnMode === 'weserv'
+          : mode === 'weserv'
             ? `https://images.weserv.nl/?url=${encodeURIComponent(targetStr)}&n=-1`
-            : cdnMode === 'wp'
+            : mode === 'wp'
               ? `https://i0.wp.com/${withoutProto}`
-              : cdnMode === 'wp2'
+              : mode === 'wp2'
                 ? `https://i2.wp.com/${withoutProto}`
                 : `https://external-content.duckduckgo.com/iu/?u=${encodeURIComponent(targetStr)}`;
       try {
         const cdnResp = await proxiedFetch(cdnUrl, {
           headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Accept: 'image/*,*/*;q=0.8' },
-          signal: AbortSignal.timeout(6000),
+          signal: AbortSignal.timeout(7000),
         });
-        if (cdnResp.ok) {
-          const rawCdnCt = (cdnResp.headers.get('content-type') || '').toLowerCase();
-          const buf = Buffer.from(await cdnResp.arrayBuffer());
-          const ct = rawCdnCt.startsWith('image/') ? rawCdnCt : sniffImageMime(buf, '');
-          if (ct.startsWith('image/') && buf.length >= 256) {
-            cacheSet(cacheKey, { buf, ct }, 1_800_000, `manga-cdn-${cdnMode}`);
-            res.setHeader('Content-Type', ct);
-            res.setHeader('Cache-Control', 'public, max-age=86400');
-            res.setHeader('X-Proxy-CDN', cdnMode);
-            res.send(buf);
-            return;
-          }
+        if (!cdnResp.ok) return null;
+        const rawCdnCt = (cdnResp.headers.get('content-type') || '').toLowerCase();
+        const buf = Buffer.from(await cdnResp.arrayBuffer());
+        const ct = rawCdnCt.startsWith('image/') ? rawCdnCt : sniffImageMime(buf, '');
+        if (ct.startsWith('image/') && buf.length >= 256) {
+          return { buf, ct };
         }
       } catch {
-        // fallback cleanly to origin fetch below
+        // ignore CDN miss
+      }
+      return null;
+    };
+
+    if (cdnMode !== 'local') {
+      const hit = await tryCdnRelay(cdnMode);
+      if (hit) {
+        cacheSet(cacheKey, hit, 1_800_000, `manga-cdn-${cdnMode}`);
+        res.setHeader('Content-Type', hit.ct);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('X-Proxy-CDN', cdnMode);
+        res.send(hit.buf);
+        return;
       }
     }
 
@@ -11960,42 +12378,42 @@ async function startServer(): Promise<void> {
           : 'https://rawkuma.net/';
 
     try {
-      let upstream = await proxiedFetch(parsed.toString(), {
-        headers: {
-          'User-Agent': PRIVACY_USER_AGENTS[0],
-          Referer: referer,
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-        },
-        signal: AbortSignal.timeout(9000),
-      });
-      if (!upstream.ok && (upstream.status === 403 || upstream.status === 429 || upstream.status === 503)) {
-        upstream = await proxiedFetch(parsed.toString(), {
+      for (const ua of [PRIVACY_USER_AGENTS[0], PRIVACY_USER_AGENTS[2], PRIVACY_USER_AGENTS[3]]) {
+        const upstream = await proxiedFetch(parsed.toString(), {
           headers: {
-            'User-Agent': PRIVACY_USER_AGENTS[2],
+            'User-Agent': ua,
             Referer: referer,
             Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
           },
-          signal: AbortSignal.timeout(9000),
-        });
+          signal: AbortSignal.timeout(12_000),
+        }).catch(() => null);
+        if (!upstream || !upstream.ok) continue;
+        const rawCt = (upstream.headers.get('content-type') || '').toLowerCase();
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        const ct = rawCt.startsWith('image/') ? rawCt : sniffImageMime(buf, '');
+        if (ct.startsWith('image/') && buf.length >= 128) {
+          cacheSet(cacheKey, { buf, ct }, 1_800_000, 'manga-img-proxy');
+          res.setHeader('Content-Type', ct);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('X-Proxy-CDN', 'local-proxy');
+          res.send(buf);
+          return;
+        }
       }
-      if (!upstream.ok) {
-        res.status(upstream.status).end();
-        return;
+
+      // Server-side CDN fallback if origin blocked direct fetch
+      for (const fallbackMode of ['wsrv', 'wp']) {
+        const hit = await tryCdnRelay(fallbackMode);
+        if (hit) {
+          cacheSet(cacheKey, hit, 1_800_000, `manga-srv-${fallbackMode}`);
+          res.setHeader('Content-Type', hit.ct);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('X-Proxy-CDN', `server-${fallbackMode}`);
+          res.send(hit.buf);
+          return;
+        }
       }
-      const rawCt = (upstream.headers.get('content-type') || '').toLowerCase();
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      const ct = rawCt.startsWith('image/')
-        ? rawCt
-        : sniffImageMime(buf, '');
-      if (!ct.startsWith('image/')) {
-        res.status(404).end();
-        return;
-      }
-      cacheSet(cacheKey, { buf, ct }, 1_800_000, 'manga-img-proxy');
-      res.setHeader('Content-Type', ct);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.setHeader('X-Proxy-CDN', 'local-fallback');
-      res.send(buf);
+      res.status(404).end();
     } catch {
       res.status(502).end();
     }
@@ -12816,6 +13234,18 @@ async function startServer(): Promise<void> {
       return oFetch.call(this,input,init);
     };
   }
+  var oImgSrcDesc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');
+  if(oImgSrcDesc&&oImgSrcDesc.set){
+    Object.defineProperty(HTMLImageElement.prototype,'src',{
+      get:function(){return oImgSrcDesc.get.call(this);},
+      set:function(v){return oImgSrcDesc.set.call(this,rw(v,false,false));}
+    });
+  }
+  var oAudio=window.Audio;
+  if(oAudio){
+    window.Audio=function(u){return new oAudio(typeof u==='string'?rw(u,false,false):u);};
+    window.Audio.prototype=oAudio.prototype;
+  }
   var oOpen=XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open=function(m,u){
     var args=[].slice.call(arguments);
@@ -13241,7 +13671,7 @@ async function startServer(): Promise<void> {
         return;
       }
       let buf = Buffer.from(await response.arrayBuffer());
-      if (buf.length > 14_000_000) {
+      if (buf.length > 25_000_000) {
         res.status(413).end();
         return;
       }
@@ -14484,8 +14914,27 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.post('/api/ai/chat', async (req, res) => {
-    const body = (req.body || {}) as AiChatRequest & { attachments?: AiAttachment[] };
+  // Inline utility CSS baseline injected into AI Studio HTML previews so Tailwind styles work offline/behind school filters
+  const OFFLINE_PREVIEW_BASE_CSS = `<style data-sushi-studio-css="1">
+    *,*::before,*::after{box-sizing:border-box}
+    body{margin:0;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;line-height:1.6}
+    .bg-zinc-950{background:#09090b}.bg-zinc-900{background:#18181b}.bg-zinc-800{background:#27272a}
+    .text-white,.text-zinc-100{color:#f4f4f5}.text-zinc-200{color:#e4e4e7}.text-zinc-300{color:#d4d4d8}.text-zinc-400{color:#a1a1aa}
+    .border{border-width:1px;border-style:solid}.border-zinc-800{border-color:#27272a}.border-zinc-700{border-color:#3f3f46}
+    .rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.rounded-2xl{border-radius:1rem}
+    .p-4{padding:1rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.px-3{padding-left:.75rem;padding-right:.75rem}.px-4{padding-left:1rem;padding-right:1rem}.py-2{padding-top:.5rem;padding-bottom:.5rem}
+    .max-w-3xl{max-width:48rem;margin-left:auto;margin-right:auto}.max-w-4xl{max-width:56rem;margin-left:auto;margin-right:auto}
+    .mx-auto{margin-left:auto;margin-right:auto}.space-y-4>*+*{margin-top:1rem}.space-y-6>*+*{margin-top:1.5rem}.gap-2{gap:.5rem}.gap-3{gap:.75rem}.gap-4{gap:1rem}
+    .flex{display:flex}.grid{display:grid}.flex-wrap{flex-wrap:wrap}.items-center{align-items:center}.justify-between{justify-content:space-between}.flex-1{flex:1 1 0%}
+    .text-xs{font-size:.75rem}.text-sm{font-size:.875rem}.text-lg{font-size:1.125rem}.text-xl{font-size:1.25rem}.text-2xl{font-size:1.5rem}.font-bold{font-weight:700}.font-semibold{font-weight:600}
+    .bg-sky-600{background:#0284c7;color:#fff;cursor:pointer;border:0}.text-sky-400{color:#38bdf8}.text-emerald-400{color:#34d399}
+    .hidden{display:none}
+  </style>`;
+
+  async function executeAiChatPayload(
+    rawBody: AiChatRequest & { attachments?: AiAttachment[] },
+  ): Promise<{ status: number; body: Record<string, unknown> }> {
+    const body = (rawBody || {}) as AiChatRequest & { attachments?: AiAttachment[] };
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
     const attachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 6) : [];
     const rawModelId = String(body.modelId || 'yaju-ai-pro').trim();
@@ -14514,8 +14963,7 @@ async function startServer(): Promise<void> {
 
     const lastUser = [...cleanHistory].reverse().find((m) => m.role === 'user');
     if (!lastUser) {
-      res.status(400).json({ ok: false, error: 'メッセージを入力してください' });
-      return;
+      return { status: 400, body: { ok: false, error: 'メッセージを入力してください' } };
     }
 
     const t0 = performance.now();
@@ -14580,11 +15028,13 @@ async function startServer(): Promise<void> {
       );
 
       if (mode === 'api' && !hasPrimaryEngine) {
-        res.status(400).json({
-          ok: false,
-          error: 'サーバー環境変数 GEMINI_API_KEY が未設定です。「通常モード」に切り替えるとそのまま利用できます。',
-        });
-        return;
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error: 'サーバー環境変数 GEMINI_API_KEY が未設定です。「通常モード」に切り替えるとそのまま利用できます。',
+          },
+        };
       }
 
       const aiRes = await callFreeAiEndpoint(
@@ -14602,13 +15052,21 @@ async function startServer(): Promise<void> {
         reply: aiRes.reply,
         elapsedMs: Math.round(performance.now() - t0),
       };
-      res.json(payload);
+      return { status: 200, body: payload as unknown as Record<string, unknown> };
     } catch (err) {
-      res.status(502).json({
-        ok: false,
-        error: err instanceof Error ? err.message : '寿司AI 応答の生成に失敗しました',
-      });
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          error: err instanceof Error ? err.message : '寿司AI 応答の生成に失敗しました',
+        },
+      };
     }
+  }
+
+  app.post('/api/ai/chat', async (req, res) => {
+    const out = await executeAiChatPayload((req.body || {}) as AiChatRequest & { attachments?: AiAttachment[] });
+    res.status(out.status).json(out.body);
   });
 
   // 23b. POST /api/ai/builder (Google AI Studio 風 HTML + Node.js/サーバー対応マルチファイル生成エンジン)
@@ -14929,22 +15387,20 @@ app.listen(PORT, '0.0.0.0', () => {
     };
   }
 
-  app.post('/api/ai/builder', async (req, res) => {
-    const body = (req.body || {}) as {
-      prompt?: string;
-      modelId?: string;
-      mode?: 'api' | 'no-api';
-      currentHtml?: string;
-      currentFiles?: { path: string; content: string }[];
-      attachments?: AiAttachment[];
-      githubContext?: { repo?: string; files?: { path: string; content: string }[] };
-      enableWebSearch?: boolean;
-    };
-
+  async function executeAiBuilderPayload(rawBody: {
+    prompt?: string;
+    modelId?: string;
+    mode?: 'api' | 'no-api';
+    currentHtml?: string;
+    currentFiles?: { path: string; content: string }[];
+    attachments?: AiAttachment[];
+    githubContext?: { repo?: string; files?: { path: string; content: string }[] };
+    enableWebSearch?: boolean;
+  }): Promise<{ status: number; body: Record<string, unknown> }> {
+    const body = rawBody || {};
     const prompt = String(body.prompt || '').trim();
     if (!prompt) {
-      res.status(400).json({ ok: false, error: '作成したいアプリ・サイト・サーバーの内容を入力してください' });
-      return;
+      return { status: 400, body: { ok: false, error: '作成したいアプリ・サイト・サーバーの内容を入力してください' } };
     }
 
     const mode = body.mode === 'api' ? 'api' : 'no-api';
@@ -14998,7 +15454,7 @@ app.listen(PORT, '0.0.0.0', () => {
               '複数ファイルを出す場合は ```file:index.html や ```file:server.ts 形式で出力し、単一HTMLの場合は ```html ... ``` で出力すること。',
             ].join('\n'),
         '必須ルール:',
-        '1. Tailwind CSS CDN (<script src="https://cdn.tailwindcss.com"></script>) 等を活用し、高いUIデザイン品質と完全動作するロジックを実装する。',
+        '1. スタイルは `<style>` による完結CSS（またはTailwindクラスと併用可能なCSS）で美しく整え、学校の制限ネットワークでも確実に描画できるようにする。',
         '2. コメントで途中省略（// ... など）は絶対に禁止。末尾に出典URLリストは出力しないこと。',
         '3. コードブロックの前に簡潔な日本語の設計概要（3〜5行）を書くこと。',
       ].join('\n');
@@ -15041,7 +15497,7 @@ app.listen(PORT, '0.0.0.0', () => {
       if (files.length === 0 && rawOutput && /<html|<body|<div|<script/i.test(rawOutput)) {
         const wrapped = rawOutput.includes('<html')
           ? rawOutput
-          : `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script src="https://cdn.tailwindcss.com"></script></head><body class="bg-zinc-950 text-white p-6">${rawOutput}</body></html>`;
+          : `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${OFFLINE_PREVIEW_BASE_CSS}</head><body class="bg-zinc-950 text-white p-6">${rawOutput}</body></html>`;
         files.push({ path: 'index.html', language: 'html', content: wrapped });
       }
       if (files.length === 0) {
@@ -15052,7 +15508,13 @@ app.listen(PORT, '0.0.0.0', () => {
       }
 
       const htmlFile = files.find((f) => f.path.toLowerCase().endsWith('.html'));
-      const previewHtml = htmlFile ? htmlFile.content : buildNodePreviewHtml(files, summaryText);
+      const rawPreviewHtml = htmlFile ? htmlFile.content : buildNodePreviewHtml(files, summaryText);
+      // Rewrite blocked cdn.tailwindcss.com inside preview HTML to same-origin proxy + inject offline baseline CSS
+      const previewHtml = rawPreviewHtml
+        .replace(
+          /<script\b[^>]*src=["']https:\/\/cdn\.tailwindcss\.com[^"']*["'][^>]*><\/script>/gi,
+          `${OFFLINE_PREVIEW_BASE_CSS}<script src="/api/proxy/asset?srv=2&allowJs=1&url=${encodeURIComponent('https://cdn.tailwindcss.com')}"></script>`,
+        );
 
       const payload: AiBuilderResponse = {
         ok: true,
@@ -15063,12 +15525,49 @@ app.listen(PORT, '0.0.0.0', () => {
         providerLabel: providerLabel || '寿司AI Studio Engine',
         elapsedMs: Math.round(performance.now() - t0),
       };
-      res.json(payload);
+      return { status: 200, body: payload as unknown as Record<string, unknown> };
     } catch (err) {
-      res.status(502).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'サイト・コード生成に失敗しました',
-      });
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          error: err instanceof Error ? err.message : 'サイト・コード生成に失敗しました',
+        },
+      };
+    }
+  }
+
+  app.post('/api/ai/builder', async (req, res) => {
+    const out = await executeAiBuilderPayload((req.body || {}) as Record<string, unknown>);
+    res.status(out.status).json(out.body);
+  });
+
+  // 23b-proxy. POST /api/proxy/tunnel (School-Firewall-Protected Tunnel for 寿司AI Chat & Studio)
+  app.post('/api/proxy/tunnel', async (req, res) => {
+    try {
+      const body = (req.body || {}) as { d?: string; target?: string; payload?: Record<string, unknown> };
+      let target: 'chat' | 'builder' = body.target === 'builder' ? 'builder' : 'chat';
+      let innerPayload: Record<string, unknown> = body.payload && typeof body.payload === 'object' ? body.payload : {};
+
+      if (typeof body.d === 'string' && body.d.trim()) {
+        const b64 = body.d.trim();
+        const jsonText = Buffer.from(b64, 'base64').toString('utf8');
+        const decoded = JSON.parse(jsonText) as { t?: string; p?: Record<string, unknown> };
+        target = decoded?.t === 'builder' ? 'builder' : 'chat';
+        innerPayload = decoded?.p && typeof decoded.p === 'object' ? decoded.p : {};
+      }
+
+      const out =
+        target === 'builder'
+          ? await executeAiBuilderPayload(innerPayload)
+          : await executeAiChatPayload(innerPayload as AiChatRequest & { attachments?: AiAttachment[] });
+
+      // Wrap response inside encoded tunnel envelope if requested (?enc=1) or return clean JSON over /api/proxy/* path
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Proxy-Tunnel', 'sushi-shield');
+      res.status(out.status).json(out.body);
+    } catch {
+      res.status(400).json({ ok: false, error: 'プロキシトンネルのデコードに失敗しました' });
     }
   });
 
@@ -16733,8 +17232,14 @@ app.listen(PORT, '0.0.0.0', () => {
   function resolvePeteZahPlayUrl(rawUrl: string): string | null {
     const trimmed = String(rawUrl || '').trim();
     if (!trimmed) return null;
-    // Skip non-game request forms and missing /storage/ag/ local ROM directories not hosted in git
-    if (/docs\.google\.com|\/storage\/ag\//i.test(trimmed)) return null;
+    // Skip Google Forms request link
+    if (/docs\.google\.com/i.test(trimmed)) return null;
+    // Unwrap /embed.html#https://... or ?url=https://...
+    if (/^\/embed\.html#/i.test(trimmed)) {
+      const hashTarget = trimmed.replace(/^\/embed\.html#/i, '').trim();
+      if (/^https?:\/\//i.test(hashTarget)) return hashTarget;
+    }
+    if (/\/storage\/ag\//i.test(trimmed)) return null;
     const iframeWrapped = trimmed.match(/[?&]url=([^&]+)/i);
     let candidate = iframeWrapped ? decodeURIComponent(iframeWrapped[1]) : trimmed;
     if (candidate.startsWith('/!!/')) {
@@ -16750,8 +17255,15 @@ app.listen(PORT, '0.0.0.0', () => {
     const trimmed = String(rawImg || '').trim();
     if (!trimmed) return null;
     let src = trimmed.startsWith('/!!/') ? trimmed.slice(4) : trimmed;
+    // Map /storage/ag/gn/covers/<file> -> https://raw.githubusercontent.com/gn-math/covers/main/<file>
+    const gnCoverMatch = src.match(/^\/storage\/ag\/gn\/covers\/(.+)$/i);
+    if (gnCoverMatch) {
+      return `https://raw.githubusercontent.com/gn-math/covers/main/${gnCoverMatch[1].replace(/^\/+/, '')}`;
+    }
     if (src.startsWith('/storage/')) {
       src = `${PETEZAH_ASSET_CDN}${src}`;
+    } else if (src.startsWith('storage/')) {
+      src = `${PETEZAH_ASSET_CDN}/${src}`;
     }
     return /^https?:\/\//i.test(src) ? src : null;
   }
@@ -16777,7 +17289,7 @@ app.listen(PORT, '0.0.0.0', () => {
   };
 
   async function getPeteZahGamesCatalog(): Promise<ArcadeGameItem[]> {
-    const cacheKey = 'petezah:catalog:v1';
+    const cacheKey = 'petezah:catalog:v2';
     const cached = cacheGet<ArcadeGameItem[]>(cacheKey);
     if (cached.hit && !cached.stale && Array.isArray(cached.data)) {
       return cached.data;
@@ -16831,7 +17343,6 @@ app.listen(PORT, '0.0.0.0', () => {
         return items;
       }
     } catch {
-      // Fallback to stale cache if present
       if (cached.data && Array.isArray(cached.data)) return cached.data;
     }
     return [];
@@ -16848,7 +17359,7 @@ app.listen(PORT, '0.0.0.0', () => {
     res.send(buildGameCoverSvg(rawId, title, cat));
   });
 
-  // High-speed thumbnail proxy with SVG fallback so game thumbnails NEVER fail
+  // Multi-mirror thumbnail proxy with SVG fallback so PeteZah game thumbnails render reliably
   app.get('/api/games/thumb', async (req, res) => {
     const rawUrl = String(req.query.url || '').trim();
     const title = String(req.query.title || 'PeteZah Game').trim();
@@ -16862,7 +17373,7 @@ app.listen(PORT, '0.0.0.0', () => {
       fallbackSvg();
       return;
     }
-    const cacheKey = `gthumb:v1:${crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 16)}`;
+    const cacheKey = `gthumb:v2:${crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 16)}`;
     const cached = cacheGet<{ buf: Buffer; ct: string }>(cacheKey);
     if (cached.hit && cached.data) {
       res.setHeader('Content-Type', cached.data.ct);
@@ -16871,32 +17382,49 @@ app.listen(PORT, '0.0.0.0', () => {
       res.send(cached.data.buf);
       return;
     }
-    try {
-      const parsed = await assertSafeExternalUrl(rawUrl);
-      const upstream = await proxiedFetch(parsed.toString(), {
-        headers: {
-          ...getStealthProxyHeaders(5, parsed.toString()),
-          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
-        },
-        signal: AbortSignal.timeout(4500),
-      });
-      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-      if (!upstream.ok || !ct.startsWith('image/')) {
-        fallbackSvg();
-        return;
+
+    const candidates: string[] = [rawUrl];
+    const peteAssetPath = rawUrl.match(/\/public(\/storage\/.+)$/)?.[1];
+    if (peteAssetPath) {
+      const m1 = `https://raw.githubusercontent.com/tadokorok06-code/PeteZahGames/main/public${peteAssetPath}`;
+      const m2 = `https://raw.githubusercontent.com/tadokorok06-code/PeteZahNext/main/public${peteAssetPath}`;
+      const m3 = `https://cdn.jsdelivr.net/gh/tadokorok06-code/PeteZahNext@main/public${peteAssetPath}`;
+      for (const m of [m1, m2, m3]) {
+        if (!candidates.includes(m)) candidates.push(m);
       }
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      if (buf.length === 0 || buf.length > 3_000_000) {
-        fallbackSvg();
-        return;
+      if (peteAssetPath.includes('/ag/gn/covers/')) {
+        const gnFile = peteAssetPath.split('/ag/gn/covers/')[1];
+        if (gnFile) candidates.unshift(`https://raw.githubusercontent.com/gn-math/covers/main/${gnFile}`);
       }
-      cacheSet(cacheKey, { buf, ct }, 1_800_000, 'game-thumb');
-      res.setHeader('Content-Type', ct);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(buf);
-    } catch {
-      fallbackSvg();
     }
+
+    for (const candidateUrl of candidates) {
+      try {
+        const parsed = await assertSafeExternalUrl(candidateUrl);
+        const upstream = await proxiedFetch(parsed.toString(), {
+          headers: {
+            'User-Agent': PRIVACY_USER_AGENTS[0],
+            Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
+          },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (!upstream.ok) continue;
+        const rawCt = (upstream.headers.get('content-type') || '').toLowerCase();
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        const ct = rawCt.startsWith('image/') ? rawCt : sniffImageMime(buf, '');
+        if (!ct.startsWith('image/') || buf.length < 128 || buf.length > 3_500_000) {
+          continue;
+        }
+        cacheSet(cacheKey, { buf, ct }, 1_800_000, 'game-thumb');
+        res.setHeader('Content-Type', ct);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.send(buf);
+        return;
+      } catch {
+        // try next mirror
+      }
+    }
+    fallbackSvg();
   });
 
   app.get('/api/games/catalog', async (req, res) => {
@@ -16977,6 +17505,988 @@ app.listen(PORT, '0.0.0.0', () => {
       hasMore: offset + paged.length < matched.length,
       elapsedMs: Math.round(performance.now() - t0),
     } satisfies GamesCatalogResponse);
+  });
+
+  // -------------------------------------------------------------------------
+  // 25. Adult Video Hub (MissAV / JAV HD + Pornhub — 100% Proxied HLS Playback)
+  // -------------------------------------------------------------------------
+  function proxyAdultThumb(rawUrl: string): string {
+    const clean = decodeHtmlEntitiesDeep(String(rawUrl || '').trim());
+    if (!clean) return '';
+    const abs = clean.startsWith('//') ? `https:${clean}` : clean;
+    if (!/^https?:\/\//i.test(abs)) return '';
+    return `/api/proxy/asset?srv=2&url=${encodeURIComponent(abs)}`;
+  }
+
+  function proxyAdultHls(rawM3u8: string, referer: string): string {
+    return `/api/v1/stream/hls-proxy?url=${encodeURIComponent(rawM3u8)}&ref=${encodeURIComponent(referer)}`;
+  }
+
+  function parseMissavListHtml(html: string): AdultVideoItem[] {
+    const items: AdultVideoItem[] = [];
+    const seen = new Set<string>();
+    const articleMatches = [...html.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/gi)];
+    for (const match of articleMatches) {
+      const chunk = match[0];
+      const hrefMatch = chunk.match(/href="(https:\/\/javhd\.icu\/video\/([^"\/]+)\/?)"/i);
+      if (!hrefMatch) continue;
+      const videoUrl = hrefMatch[1];
+      const slug = hrefMatch[2];
+      if (seen.has(slug)) continue;
+      seen.add(slug);
+
+      const thumbMatch =
+        chunk.match(/data-lazy-src="(https?:[^"]+)"/i) ||
+        chunk.match(/data-src="(https?:[^"]+)"/i) ||
+        chunk.match(/<img[^>]+src="(https?:[^"]+)"/i);
+      const durMatch = chunk.match(/<span[^>]*class="duration"[^>]*>([^<]+)<\/span>/i);
+      const viewsMatch = chunk.match(/<span[^>]*class="views"[^>]*>(?:<i[^>]*><\/i>)?\s*([^<\s]+)/i);
+      const titleMatch =
+        chunk.match(/<h3[^>]*class="[^"]*\bpost-title\b[^"]*"[^>]*>[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/i) ||
+        chunk.match(/<span[^>]*class="title"[^>]*>([\s\S]*?)<\/span>/i) ||
+        chunk.match(/alt="([^"]+)"/i) ||
+        chunk.match(/title="([^"]+)"/i);
+      const codePrefix = slug.toUpperCase();
+      const rawTitle = decodeHtmlEntitiesDeep((titleMatch?.[1] || slug).replace(/<[^>]+>/g, '').trim())
+        .replace(/^JAV\s+HD\s+/i, '')
+        .trim();
+      const codeMatch = rawTitle.match(/\b([A-Z]{2,7}-?\d{2,6})\b/i);
+      const isUncen = /uncen|無修正|leaked/i.test(rawTitle + ' ' + chunk);
+
+      items.push({
+        id: `missav_${slug}`,
+        source: 'missav',
+        sourceLabel: 'MissAV',
+        code: codeMatch?.[1]?.toUpperCase() || codePrefix,
+        title: rawTitle,
+        url: videoUrl,
+        thumbUrl: proxyAdultThumb(thumbMatch?.[1] || ''),
+        durationLabel: durMatch ? durMatch[1].trim() : undefined,
+        viewsLabel: viewsMatch ? `${viewsMatch[1].trim()} 回視聴` : undefined,
+        isUncensored: isUncen,
+        tags: isUncen ? ['MissAV', '無修正'] : ['MissAV', 'HD'],
+      });
+      if (items.length >= 36) break;
+    }
+    return items;
+  }
+
+  async function fetchMissavVideos(category = 'trending', query = '', page = 1): Promise<AdultVideoItem[]> {
+    const targetUrl = query
+      ? page > 1
+        ? `https://javhd.icu/page/${page}/?s=${encodeURIComponent(query)}`
+        : `https://javhd.icu/?s=${encodeURIComponent(query)}`
+      : category === 'uncensored'
+        ? page > 1
+          ? `https://javhd.icu/categories/jav-hd-uncen/page/${page}/`
+          : 'https://javhd.icu/categories/jav-hd-uncen/'
+        : category === 'subtitle' || category === 'subtitled'
+          ? page > 1
+            ? `https://javhd.icu/categories/jav-hd-engsub/page/${page}/`
+            : 'https://javhd.icu/categories/jav-hd-engsub/'
+          : category === 'top'
+            ? page > 1
+              ? `https://javhd.icu/categories/jav-hd-uncensored-leaked/page/${page}/`
+              : 'https://javhd.icu/categories/jav-hd-uncensored-leaked/'
+            : category === 'new'
+              ? page > 1
+                ? `https://javhd.icu/categories/censored/page/${page}/`
+                : 'https://javhd.icu/categories/censored/'
+              : page > 1
+                ? `https://javhd.icu/page/${page}/`
+                : 'https://javhd.icu/';
+
+    const r = await proxiedFetch(targetUrl, {
+      headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Referer: 'https://javhd.icu/' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return [];
+    const html = await r.text();
+    return parseMissavListHtml(html);
+  }
+
+  function parsePornhubListHtml(html: string): AdultVideoItem[] {
+    const items: AdultVideoItem[] = [];
+    const seen = new Set<string>();
+    const liChunks = html.split(/<li\b[^>]*\bpcVideoListItem\b/i).slice(1);
+    for (const chunk of liChunks) {
+      const vkeyMatch = chunk.match(/data-video-vkey="([^"]+)"/i) || chunk.match(/viewkey=([a-zA-Z0-9]+)/i);
+      if (!vkeyMatch) continue;
+      const vkey = vkeyMatch[1];
+      if (seen.has(vkey)) continue;
+      seen.add(vkey);
+
+      const titleMatch =
+        chunk.match(/class="title"[\s\S]*?<a[^>]+title="([^"]+)"/i) ||
+        chunk.match(/data-title="([^"]+)"/i) ||
+        chunk.match(/alt="([^"]+)"/i);
+      const thumbMatch =
+        chunk.match(/data-mediumthumb="([^"]+)"/i) ||
+        chunk.match(/data-thumb_url="([^"]+)"/i) ||
+        chunk.match(/data-src="([^"]+)"/i) ||
+        chunk.match(/<img[^>]+src="(https?:[^"]+)"/i);
+      const durMatch = chunk.match(/<var[^>]*class="duration"[^>]*>([^<]+)<\/var>/i);
+      const viewsMatch = chunk.match(/<span[^>]*class="views"[^>]*><var>([^<]+)<\/var>/i);
+      const ratingMatch = chunk.match(/class="rating-container[^"]*"[\s\S]{0,120}?<div class="value">([^<]+)<\/div>/i);
+      const authorMatch = chunk.match(/class="usernameWrap"[\s\S]*?<a[^>]*>([^<]+)<\/a>/i);
+
+      const title = decodeHtmlEntitiesDeep((titleMatch?.[1] || `Pornhub ${vkey}`).trim());
+      items.push({
+        id: `ph_${vkey}`,
+        source: 'pornhub',
+        sourceLabel: 'Pornhub',
+        title,
+        url: `https://jp.pornhub.com/view_video.php?viewkey=${encodeURIComponent(vkey)}`,
+        thumbUrl: proxyAdultThumb(thumbMatch?.[1] || ''),
+        durationLabel: durMatch ? durMatch[1].trim() : undefined,
+        viewsLabel: viewsMatch ? `${viewsMatch[1].trim()} 回視聴` : undefined,
+        ratingLabel: ratingMatch ? ratingMatch[1].trim() : undefined,
+        authorName: authorMatch ? decodeHtmlEntitiesDeep(authorMatch[1].trim()) : undefined,
+        tags: ['Pornhub', 'HLS'],
+      });
+      if (items.length >= 36) break;
+    }
+    return items;
+  }
+
+  async function fetchPornhubVideos(category = 'trending', query = '', page = 1): Promise<AdultVideoItem[]> {
+    const targetUrl = query
+      ? `https://jp.pornhub.com/video/search?search=${encodeURIComponent(query)}&page=${page}`
+      : category === 'top'
+        ? `https://jp.pornhub.com/video?o=mv&t=w&page=${page}`
+        : category === 'rated'
+          ? `https://jp.pornhub.com/video?o=tr&page=${page}`
+          : category === 'japanese'
+            ? `https://jp.pornhub.com/video/search?search=${encodeURIComponent('日本語 日本人')}&page=${page}`
+            : `https://jp.pornhub.com/video?o=ht&page=${page}`;
+
+    const r = await proxiedFetch(targetUrl, {
+      headers: {
+        'User-Agent': PRIVACY_USER_AGENTS[0],
+        'Accept-Language': 'ja-JP,ja;q=0.9,en-US;q=0.8',
+        Referer: 'https://jp.pornhub.com/',
+        Cookie: 'accessAgeDisclaimerPH=1; platform=pc;',
+      },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!r.ok) return [];
+    const html = await r.text();
+    return parsePornhubListHtml(html);
+  }
+
+  function needsJapaneseTranslation(text: string): boolean {
+    const clean = String(text || '').trim();
+    if (!clean) return false;
+    const hasLatin = /[A-Za-z]{3,}/.test(clean);
+    if (!hasLatin) return false;
+    const jaMatches = clean.match(/[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9faf]/g) || [];
+    return jaMatches.length < 2;
+  }
+
+  async function translateAdultTitlesBatch(items: AdultVideoItem[]): Promise<AdultVideoItem[]> {
+    if (!items.length) return items;
+    const indices: number[] = [];
+    const targets: string[] = [];
+    const prefixes: string[] = [];
+    items.forEach((it, idx) => {
+      if (!needsJapaneseTranslation(it.title)) return;
+      const codeMatch = it.title.match(/^\s*(\[?[A-Z]{2,7}-?\d{2,6}\]?)\s+(.+)$/);
+      if (codeMatch) {
+        prefixes.push(codeMatch[1]);
+        targets.push(codeMatch[2].slice(0, 220));
+      } else {
+        prefixes.push('');
+        targets.push(it.title.slice(0, 220));
+      }
+      indices.push(idx);
+    });
+    if (targets.length === 0) return items;
+    try {
+      const { translations } = await translateStringsServer(targets, 'ja');
+      const cloned = [...items];
+      indices.forEach((itemIdx, pos) => {
+        const translated = (translations[pos] || targets[pos]).trim();
+        const prefix = prefixes[pos];
+        cloned[itemIdx] = {
+          ...cloned[itemIdx],
+          title: prefix ? `${prefix} ${translated}` : translated,
+        };
+      });
+      return cloned;
+    } catch {
+      return items;
+    }
+  }
+
+  app.get('/api/adult/list', async (req, res) => {
+    const site: AdultVideoSource = String(req.query.site || 'missav').toLowerCase() === 'pornhub' ? 'pornhub' : 'missav';
+    const category = String(req.query.category || 'trending').toLowerCase();
+    const page = Math.max(1, Number(req.query.page || 1) || 1);
+    const cacheKey = `adult:list:v2:${site}:${category}:${page}`;
+    const cached = cacheGet<AdultListResponse>(cacheKey);
+    if (cached.hit && !cached.stale && cached.data) {
+      res.setHeader('X-Cache', 'HIT');
+      res.json(cached.data);
+      return;
+    }
+
+    const t0 = performance.now();
+    try {
+      const rawItems =
+        site === 'pornhub'
+          ? await fetchPornhubVideos(category, '', page)
+          : await fetchMissavVideos(category, '', page);
+      const items = await translateAdultTitlesBatch(rawItems);
+      const payload: AdultListResponse = {
+        ok: true,
+        source: site,
+        category,
+        page,
+        items,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+      if (items.length > 0) cacheSet(cacheKey, payload, 180_000, `adult-${site}`);
+      res.setHeader('X-Cache', 'MISS');
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : '動画一覧の取得に失敗しました' });
+    }
+  });
+
+  app.get('/api/adult/search', async (req, res) => {
+    const site: AdultVideoSource = String(req.query.site || 'missav').toLowerCase() === 'pornhub' ? 'pornhub' : 'missav';
+    const q = String(req.query.q || '').trim();
+    const page = Math.max(1, Number(req.query.page || 1) || 1);
+    if (!q) {
+      res.redirect(302, `/api/adult/list?site=${site}&page=${page}`);
+      return;
+    }
+    const cacheKey = `adult:search:v2:${site}:${q.toLowerCase()}:${page}`;
+    const cached = cacheGet<AdultListResponse>(cacheKey);
+    if (cached.hit && !cached.stale && cached.data) {
+      res.setHeader('X-Cache', 'HIT');
+      res.json(cached.data);
+      return;
+    }
+
+    const t0 = performance.now();
+    try {
+      const rawItems =
+        site === 'pornhub'
+          ? await fetchPornhubVideos('search', q, page)
+          : await fetchMissavVideos('search', q, page);
+      const items = await translateAdultTitlesBatch(rawItems);
+      const payload: AdultListResponse = {
+        ok: true,
+        source: site,
+        category: 'search',
+        query: q,
+        page,
+        items,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+      if (items.length > 0) cacheSet(cacheKey, payload, 180_000, `adult-search-${site}`);
+      res.setHeader('X-Cache', 'MISS');
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : '動画検索に失敗しました' });
+    }
+  });
+
+  app.get('/api/adult/detail', async (req, res) => {
+    const siteRaw = String(req.query.site || '').toLowerCase();
+    const targetUrl = String(req.query.url || '').trim();
+    const id = String(req.query.id || '').trim();
+    const site: AdultVideoSource =
+      siteRaw === 'pornhub' || targetUrl.includes('pornhub.com') || id.startsWith('ph_') ? 'pornhub' : 'missav';
+
+    if (!targetUrl && !id) {
+      res.status(400).json({ error: 'site と url または id が必要です' });
+      return;
+    }
+
+    const cacheKey = `adult:detail:v2:${site}:${crypto.createHash('sha1').update(`${id}|${targetUrl}`).digest('hex').slice(0, 16)}`;
+    const cached = cacheGet<{ ok: boolean; detail: AdultVideoDetail }>(cacheKey);
+    if (cached.hit && !cached.stale && cached.data) {
+      res.setHeader('X-Cache', 'HIT');
+      res.json(cached.data);
+      return;
+    }
+
+    try {
+      let detail: AdultVideoDetail | null = null;
+
+      if (site === 'missav') {
+        const slug = id.replace(/^missav_/, '');
+        const pageUrl = targetUrl && targetUrl.startsWith('https://javhd.icu/')
+          ? targetUrl
+          : `https://javhd.icu/video/${encodeURIComponent(slug)}/`;
+        await assertSafeExternalUrl(pageUrl);
+        const pageResp = await proxiedFetch(pageUrl, {
+          headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Referer: 'https://javhd.icu/' },
+          signal: AbortSignal.timeout(8500),
+        });
+        if (!pageResp.ok) throw new Error(`HTTP ${pageResp.status}`);
+        const html = await pageResp.text();
+
+        const title = decodeHtmlEntitiesDeep(
+          html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i)?.[1] ||
+          html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, '').trim() ||
+          slug.toUpperCase(),
+        ).replace(/\s*[-|]\s*JAVHD.*$/i, '').trim();
+        const ogImg = html.match(/<meta\s+property="og:image"\s+content="([^"]+)"/i)?.[1] || '';
+        const tags = [...new Set([...html.matchAll(/<a[^>]+href="https:\/\/javhd\.icu\/(?:tag|categories)\/[^"]+"[^>]*>([^<]+)<\/a>/gi)].map((x) => decodeHtmlEntitiesDeep(x[1].trim())).filter(Boolean))].slice(0, 12);
+
+        const embedMatch = html.match(/<iframe[^>]+src="(https:\/\/vidara\.to\/e\/([^"?]+))[^"]*"/i);
+        if (!embedMatch) throw new Error('HLSストリームが見つかりませんでした');
+        const embedUrl = embedMatch[1];
+        const filecode = embedMatch[2];
+
+        const streamResp = await proxiedFetch('https://vidara.to/api/stream', {
+          method: 'POST',
+          headers: {
+            'User-Agent': PRIVACY_USER_AGENTS[0],
+            Referer: embedUrl,
+            Origin: 'https://vidara.to',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ filecode }),
+          signal: AbortSignal.timeout(8500),
+        });
+        if (!streamResp.ok) throw new Error(`Stream API HTTP ${streamResp.status}`);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const streamJson = (await streamResp.json()) as any;
+        const streamingUrl = String(streamJson?.streaming_url || '').trim();
+        if (!streamingUrl || !/^https?:\/\//i.test(streamingUrl)) {
+          throw new Error('HLSマニフェストURLを取得できませんでした');
+        }
+
+        const proxiedHls = proxyAdultHls(streamingUrl, 'https://vidara.to/');
+        const related = parseMissavListHtml(html).filter((it) => it.url !== pageUrl).slice(0, 12);
+        detail = {
+          id: id || `missav_${slug}`,
+          source: 'missav',
+          sourceLabel: 'MissAV',
+          code: title.match(/\b([A-Z]{2,7}-?\d{2,6})\b/i)?.[1]?.toUpperCase() || slug.toUpperCase(),
+          title,
+          url: pageUrl,
+          thumbUrl: proxyAdultThumb(ogImg || String(streamJson?.thumbnail || '')),
+          tags: tags.length > 0 ? tags : ['MissAV', 'HLS HD'],
+          hlsProxyUrl: proxiedHls,
+          qualities: [{ label: 'Auto HD (HLS)', height: 720, hlsProxyUrl: proxiedHls }],
+          related,
+        };
+      } else {
+        const vkey = id.replace(/^ph_/, '') || (targetUrl.match(/viewkey=([^&]+)/i)?.[1] || '');
+        const pageUrl = `https://jp.pornhub.com/view_video.php?viewkey=${encodeURIComponent(vkey)}`;
+        const pageResp = await proxiedFetch(pageUrl, {
+          headers: {
+            'User-Agent': PRIVACY_USER_AGENTS[0],
+            'Accept-Language': 'ja-JP,ja;q=0.9,en-US;q=0.8',
+            Referer: 'https://jp.pornhub.com/',
+            Cookie: 'accessAgeDisclaimerPH=1; platform=pc;',
+          },
+          signal: AbortSignal.timeout(9500),
+        });
+        if (!pageResp.ok) throw new Error(`HTTP ${pageResp.status}`);
+        const html = await pageResp.text();
+
+        const fvMatch = html.match(/var\s+flashvars_\d+\s*=\s*(\{[\s\S]*?\});\s*\n/i);
+        if (!fvMatch) throw new Error('Pornhub動画プレイヤー情報を取得できませんでした');
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const fv = JSON.parse(fvMatch[1]) as any;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const mediaDefs: any[] = Array.isArray(fv?.mediaDefinitions) ? fv.mediaDefinitions : [];
+        const hlsDefs = mediaDefs
+          .filter((d) => String(d?.format || '').toLowerCase() === 'hls' && typeof d?.videoUrl === 'string' && d.videoUrl)
+          .map((d) => {
+            const qNum = Number(Array.isArray(d.quality) ? d.quality[0] : d.quality) || 720;
+            return {
+              label: `${qNum}p (HLS)`,
+              height: qNum,
+              hlsProxyUrl: proxyAdultHls(String(d.videoUrl), 'https://jp.pornhub.com/'),
+            };
+          })
+          .sort((a, b) => b.height - a.height);
+
+        if (hlsDefs.length === 0) throw new Error('HLS再生URLが見つかりませんでした');
+        const preferredHls = hlsDefs.find((q) => q.height <= 1080)?.hlsProxyUrl || hlsDefs[0].hlsProxyUrl;
+        const durSec = Number(fv?.video_duration || 0) || undefined;
+        const authorName = decodeHtmlEntitiesDeep(
+          html.match(/class="usernameBadgesWrapper"[\s\S]*?<a[^>]*>([^<]+)<\/a>/i)?.[1]?.trim() || '',
+        ) || undefined;
+        const tags = [...new Set([...html.matchAll(/data-label="Tag"[^>]*>([^<]+)</gi)].map((x) => decodeHtmlEntitiesDeep(x[1].trim())).filter(Boolean))].slice(0, 12);
+        const related = parsePornhubListHtml(html).filter((it) => it.id !== `ph_${vkey}`).slice(0, 12);
+
+        detail = {
+          id: `ph_${vkey}`,
+          source: 'pornhub',
+          sourceLabel: 'Pornhub',
+          title: decodeHtmlEntitiesDeep(String(fv?.video_title || `Pornhub ${vkey}`)),
+          url: pageUrl,
+          thumbUrl: proxyAdultThumb(String(fv?.image_url || '')),
+          durationSeconds: durSec,
+          authorName,
+          tags: tags.length > 0 ? tags : ['Pornhub', 'HLS'],
+          hlsProxyUrl: preferredHls,
+          qualities: hlsDefs,
+          related,
+        };
+      }
+
+      if (!detail) throw new Error('動画詳細を構築できませんでした');
+      const resolvedDetail = detail;
+
+      // Ensure detail title, tags, and related titles are naturally Japanese
+      const [trTitleList, trRelated, trTagsList] = await Promise.all([
+        needsJapaneseTranslation(resolvedDetail.title)
+          ? translateStringsServer([resolvedDetail.title.slice(0, 260)], 'ja').then((r) => r.translations).catch(() => [resolvedDetail.title])
+          : Promise.resolve([resolvedDetail.title]),
+        translateAdultTitlesBatch(resolvedDetail.related || []),
+        resolvedDetail.tags?.some((tg) => needsJapaneseTranslation(tg))
+          ? translateStringsServer(resolvedDetail.tags.slice(0, 10), 'ja').then((r) => r.translations).catch(() => resolvedDetail.tags)
+          : Promise.resolve(resolvedDetail.tags),
+      ]);
+      detail = {
+        ...resolvedDetail,
+        title: trTitleList[0] || resolvedDetail.title,
+        tags: trTagsList || resolvedDetail.tags,
+        related: trRelated,
+      };
+
+      const out = { ok: true, detail };
+      cacheSet(cacheKey, out, 240_000, `adult-detail-${site}`);
+      res.setHeader('X-Cache', 'MISS');
+      res.json(out);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : '動画ストリームの解析に失敗しました' });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 26. X (Twitter) Video Save Ranking (/api/x-ranking/list — 20/page HLS Playback)
+  // -------------------------------------------------------------------------
+  function parseTwidougaHtml(html: string, sourceLabel: string): XRankingVideoItem[] {
+    const items: XRankingVideoItem[] = [];
+    const seen = new Set<string>();
+    const mp4Regex = /https:\/\/video\.twimg\.com\/[^"'\s<>]+\.mp4(?:\?[^"'\s<>]*)?/gi;
+    let m: RegExpExecArray | null;
+    while ((m = mp4Regex.exec(html)) !== null) {
+      const mp4Url = decodeHtmlEntitiesDeep(m[0]);
+      const dedupKey = mp4Url.split('?')[0];
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+
+      const windowSlice = html.slice(Math.max(0, m.index - 220), Math.min(html.length, m.index + 900));
+      const thumbMatch =
+        windowSlice.match(/data-image="(https?:\/\/[^"]+)"/i) ||
+        windowSlice.match(/poster="(https?:\/\/[^"]+)"/i) ||
+        windowSlice.match(/https:\/\/pbs\.twimg\.com\/[^"'\s<>]+/i);
+      const tweetMatch = windowSlice.match(/https:\/\/(?:x|twitter)\.com\/([^/"'\s<>]+)\/status\/\d+/i);
+      const resMatch = mp4Url.match(/\/(\d{3,4}x\d{3,4})\//i);
+      const hlsUrl = registerRemoteHlsSource(mp4Url, 'https://x.com/');
+      const thumbRaw = thumbMatch ? decodeHtmlEntitiesDeep(thumbMatch[1] || thumbMatch[0]) : '';
+      const authorHandle = tweetMatch?.[1] && tweetMatch[1] !== 'i' ? `@${tweetMatch[1]}` : undefined;
+      const hashId = crypto.createHash('sha1').update(dedupKey).digest('hex').slice(0, 14);
+
+      items.push({
+        id: `x_${hashId}`,
+        rank: items.length + 1,
+        title: authorHandle ? `${authorHandle} の保存ランキング動画` : `X 話題の保存動画 #${items.length + 1}`,
+        authorHandle,
+        tweetUrl: tweetMatch?.[0],
+        thumbUrl: thumbRaw ? `/api/proxy/asset?srv=2&url=${encodeURIComponent(thumbRaw)}` : '',
+        mp4Url,
+        hlsUrl,
+        sourceLabel,
+        resolutionLabel: resMatch?.[1],
+      });
+    }
+    return items;
+  }
+
+  function parseTwiigleHtml(html: string, sourceLabel: string): XRankingVideoItem[] {
+    const items: XRankingVideoItem[] = [];
+    const seen = new Set<string>();
+    const cardRegex = /contents\.html#contents=(https:\/\/video\.twimg\.com\/[^"'\s<>]+)[\s\S]{0,420}/gi;
+    let m: RegExpExecArray | null;
+    while ((m = cardRegex.exec(html)) !== null) {
+      const mp4Url = decodeHtmlEntitiesDeep(m[1]);
+      const dedupKey = mp4Url.split('?')[0];
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+
+      const snippet = m[0];
+      const imgMatch = snippet.match(/<img[^>]+src="(https?:\/\/[^"]+)"/i);
+      const resMatch = mp4Url.match(/\/(\d{3,4}x\d{3,4})\//i);
+      const hlsUrl = registerRemoteHlsSource(mp4Url, 'https://x.com/');
+      const thumbRaw = imgMatch ? decodeHtmlEntitiesDeep(imgMatch[1]) : '';
+      const hashId = crypto.createHash('sha1').update(dedupKey).digest('hex').slice(0, 14);
+
+      items.push({
+        id: `x_${hashId}`,
+        rank: items.length + 1,
+        title: `X 動画保存ランキング (${resMatch?.[1] || 'HD'})`,
+        thumbUrl: thumbRaw ? `/api/proxy/asset?srv=2&url=${encodeURIComponent(thumbRaw)}` : '',
+        mp4Url,
+        hlsUrl,
+        sourceLabel,
+        resolutionLabel: resMatch?.[1],
+      });
+    }
+    return items;
+  }
+
+  async function fetchXRankingPool(period: XRankingPeriod): Promise<XRankingVideoItem[]> {
+    const sources: { url: string; kind: 'twidouga' | 'twiigle'; label: string }[] =
+      period === 'realtime'
+        ? [
+            { url: 'https://www.twidouga.net/jp/realtime_t1.php', kind: 'twidouga', label: 'Twidouga リアルタイム' },
+            { url: 'https://twiigle.com/realtime.html', kind: 'twiigle', label: 'Twiigle リアルタイム' },
+          ]
+        : period === 'week'
+          ? [
+              { url: 'https://www.twidouga.net/jp/ranking_tweek.php', kind: 'twidouga', label: 'Twidouga 週間' },
+              { url: 'https://twiigle.com/1w.html', kind: 'twiigle', label: 'Twiigle 週間' },
+            ]
+          : [
+              { url: 'https://www.twidouga.net/jp/ranking_t1.php', kind: 'twidouga', label: 'Twidouga 24時間' },
+              { url: 'https://www.twidouga.net/jp/ranking_t2.php', kind: 'twidouga', label: 'Twidouga 24時間' },
+              { url: 'https://twiigle.com/index.html', kind: 'twiigle', label: 'Twiigle 24時間' },
+            ];
+
+    const settled = await Promise.allSettled(
+      sources.map(async (src) => {
+        const r = await proxiedFetch(src.url, {
+          headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], 'Accept-Language': 'ja,en;q=0.8' },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!r.ok) return [] as XRankingVideoItem[];
+        const html = await r.text();
+        return src.kind === 'twidouga'
+          ? parseTwidougaHtml(html, src.label)
+          : parseTwiigleHtml(html, src.label);
+      }),
+    );
+
+    const merged: XRankingVideoItem[] = [];
+    const seen = new Set<string>();
+    for (const s of settled) {
+      if (s.status !== 'fulfilled') continue;
+      for (const item of s.value) {
+        const key = item.mp4Url.split('?')[0];
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push({
+          ...item,
+          rank: merged.length + 1,
+          title: item.authorHandle
+            ? `${item.authorHandle} · 保存ランキング第${merged.length + 1}位`
+            : `X 保存ランキング 第${merged.length + 1}位`,
+        });
+      }
+    }
+    return merged;
+  }
+
+  app.get('/api/x-ranking/list', async (req, res) => {
+    const rawPeriod = String(req.query.period || '24h').toLowerCase();
+    const period: XRankingPeriod =
+      rawPeriod === 'realtime' ? 'realtime' : rawPeriod === 'week' ? 'week' : '24h';
+    const page = Math.max(1, Number(req.query.page || 1) || 1);
+    const perPage = 20;
+
+    const poolCacheKey = `xrank:pool:v1:${period}`;
+    const t0 = performance.now();
+    try {
+      let pool = cacheGet<XRankingVideoItem[]>(poolCacheKey).data;
+      if (!pool || pool.length === 0) {
+        pool = await fetchXRankingPool(period);
+        if (pool.length > 0) cacheSet(poolCacheKey, pool, 180_000, 'x-ranking');
+      } else {
+        // Ensure remote HLS routes remain registered in memory
+        pool = pool.map((it) => ({
+          ...it,
+          hlsUrl: registerRemoteHlsSource(it.mp4Url, 'https://x.com/'),
+        }));
+      }
+
+      const totalCount = pool.length;
+      const totalPages = Math.max(1, Math.ceil(totalCount / perPage));
+      const safePage = Math.min(page, totalPages);
+      const startIdx = (safePage - 1) * perPage;
+      const items = pool.slice(startIdx, startIdx + perPage);
+
+      const payload: XRankingResponse = {
+        ok: true,
+        period,
+        page: safePage,
+        perPage,
+        totalCount,
+        totalPages,
+        items,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'X動画保存ランキングの取得に失敗しました' });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 27. Niconico Video Hub (Domand HLS + Teiban Ranking + Snapshot Search + Comments)
+  // -------------------------------------------------------------------------
+  function proxyNicoThumb(rawUrl?: string): string {
+    const clean = String(rawUrl || '').trim();
+    if (!clean || !/^https?:\/\//i.test(clean)) return '';
+    return `/api/proxy/asset?srv=2&url=${encodeURIComponent(clean)}`;
+  }
+
+  function decodeNicoHtmlJson(rawAttr: string): unknown {
+    const decoded = rawAttr
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, '&')
+      .replace(/&#039;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>');
+    return JSON.parse(decoded);
+  }
+
+  app.get('/api/niconico/ranking', async (req, res) => {
+    const genre = String(req.query.genre || 'all').replace(/[^a-zA-Z0-9_-]/g, '') || 'all';
+    const rawTerm = String(req.query.term || '24h').toLowerCase();
+    const term = ['hour', '24h', 'week', 'month', 'total'].includes(rawTerm) ? rawTerm : '24h';
+    const page = Math.max(1, Number(req.query.page || 1) || 1);
+    const perPage = 24;
+
+    const cacheKey = `nico:rank:v1:${genre}:${term}`;
+    const t0 = performance.now();
+    try {
+      let pool = cacheGet<NiconicoVideoItem[]>(cacheKey).data;
+      if (!pool || pool.length === 0) {
+        const rankUrl = `https://www.nicovideo.jp/ranking/genre/${encodeURIComponent(genre)}?term=${encodeURIComponent(term)}`;
+        const r = await proxiedFetch(rankUrl, {
+          headers: {
+            'User-Agent': PRIVACY_USER_AGENTS[0],
+            'Accept-Language': 'ja-JP,ja;q=0.9',
+          },
+          signal: AbortSignal.timeout(8500),
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const html = await r.text();
+        const metaMatch = html.match(/<meta\s+name="server-response"\s+content="([^"]+)"/i);
+        if (!metaMatch) throw new Error('ニコニコランキングデータを解析できませんでした');
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const parsed = decodeNicoHtmlJson(metaMatch[1]) as any;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const rawItems: any[] = parsed?.data?.response?.$getTeibanRanking?.data?.items || [];
+        pool = rawItems
+          .filter((it) => it?.id && it?.title)
+          .map((it, idx) => ({
+            id: String(it.id),
+            rank: idx + 1,
+            title: String(it.title),
+            thumbUrl: proxyNicoThumb(
+              it.thumbnail?.largeUrl || it.thumbnail?.middleUrl || it.thumbnail?.url || '',
+            ),
+            durationSeconds: Number(it.duration || 0),
+            viewCount: Number(it.count?.view || 0),
+            commentCount: Number(it.count?.comment || 0),
+            mylistCount: Number(it.count?.mylist || 0),
+            likeCount: Number(it.count?.like || 0),
+            publishedAt: it.registeredAt ? String(it.registeredAt) : undefined,
+            ownerName: it.owner?.name ? String(it.owner.name) : undefined,
+          }));
+        if (pool.length > 0) cacheSet(cacheKey, pool, 180_000, 'niconico-ranking');
+      }
+
+      const start = (page - 1) * perPage;
+      const items = pool.slice(start, start + perPage);
+      const payload: NiconicoListResponse = {
+        ok: true,
+        mode: 'ranking',
+        genre,
+        term,
+        page,
+        items,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'ニコニコランキングの取得に失敗しました' });
+    }
+  });
+
+  app.get('/api/niconico/search', async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    const rawSort = String(req.query.sort || '-viewCounter');
+    const sort = ['-viewCounter', '-commentCounter', '-mylistCounter', '-startTime'].includes(rawSort)
+      ? rawSort
+      : '-viewCounter';
+    const page = Math.max(1, Number(req.query.page || 1) || 1);
+    const perPage = 24;
+    if (!q) {
+      res.redirect(302, `/api/niconico/ranking?genre=all&term=24h&page=${page}`);
+      return;
+    }
+
+    const cacheKey = `nico:search:v1:${q.toLowerCase()}:${sort}:${page}`;
+    const cached = cacheGet<NiconicoListResponse>(cacheKey);
+    if (cached.hit && !cached.stale && cached.data) {
+      res.setHeader('X-Cache', 'HIT');
+      res.json(cached.data);
+      return;
+    }
+
+    const t0 = performance.now();
+    try {
+      const apiUrl =
+        `https://snapshot.search.nicovideo.jp/api/v2/snapshot/video/contents/search` +
+        `?q=${encodeURIComponent(q)}&targets=title,tags` +
+        `&fields=contentId,title,viewCounter,commentCounter,mylistCounter,likeCounter,lengthSeconds,thumbnailUrl,startTime` +
+        `&_sort=${encodeURIComponent(sort)}&_limit=${perPage}&_offset=${(page - 1) * perPage}&_context=sushitube`;
+      const r = await proxiedFetch(apiUrl, {
+        headers: { 'User-Agent': 'sushitube/2.6' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const json = (await r.json()) as any;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const rows: any[] = Array.isArray(json?.data) ? json.data : [];
+      const items: NiconicoVideoItem[] = rows.map((row) => ({
+        id: String(row.contentId),
+        title: String(row.title || row.contentId),
+        thumbUrl: proxyNicoThumb(row.thumbnailUrl),
+        durationSeconds: Number(row.lengthSeconds || 0),
+        viewCount: Number(row.viewCounter || 0),
+        commentCount: Number(row.commentCounter || 0),
+        mylistCount: Number(row.mylistCounter || 0),
+        likeCount: Number(row.likeCounter || 0),
+        publishedAt: row.startTime ? String(row.startTime) : undefined,
+      }));
+      const payload: NiconicoListResponse = {
+        ok: true,
+        mode: 'search',
+        query: q,
+        page,
+        items,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+      if (items.length > 0) cacheSet(cacheKey, payload, 180_000, 'niconico-search');
+      res.setHeader('X-Cache', 'MISS');
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'ニコニコ動画検索に失敗しました' });
+    }
+  });
+
+  app.get('/api/niconico/watch/:id', async (req, res) => {
+    const id = String(req.params.id || '').replace(/[^a-zA-Z0-9]/g, '').trim();
+    if (!id) {
+      res.status(400).json({ error: '動画ID (例: sm...) を指定してください' });
+      return;
+    }
+
+    const cacheKey = `nico:watch:v1:${id}`;
+    const cached = cacheGet<{ ok: boolean; detail: NiconicoWatchDetail }>(cacheKey);
+    if (cached.hit && !cached.stale && cached.data) {
+      res.setHeader('X-Cache', 'HIT');
+      res.json(cached.data);
+      return;
+    }
+
+    try {
+      const watchUrl = `https://www.nicovideo.jp/watch/${encodeURIComponent(id)}`;
+      const wResp = await proxiedFetch(watchUrl, {
+        headers: {
+          'User-Agent': PRIVACY_USER_AGENTS[0],
+          'Accept-Language': 'ja-JP,ja;q=0.9',
+        },
+        signal: AbortSignal.timeout(9000),
+      });
+      if (!wResp.ok) throw new Error(`Watch HTTP ${wResp.status}`);
+      const watchCookies = wResp.headers.getSetCookie
+        ? wResp.headers.getSetCookie().map((c) => c.split(';')[0])
+        : [];
+      const html = await wResp.text();
+
+      const metaMatch = html.match(/<meta\s+name="server-response"\s+content="([^"]+)"/i);
+      if (!metaMatch) throw new Error('ニコニコ視聴データを取得できませんでした');
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const parsed = decodeNicoHtmlJson(metaMatch[1]) as any;
+      const w4 = parsed?.data?.response?.$watchV4?.data || parsed?.data?.response;
+      const media = w4?.media;
+      const videoMeta = w4?.video || {};
+      const ownerMeta = w4?.owner || {};
+      const trackId = w4?.client?.watchTrackId;
+
+      if (!media?.accessRightKey || !trackId) {
+        throw new Error('このニコニコ動画はログイン制限または再生権取得対象外です');
+      }
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const availVideos: any[] = (media.contents?.videos || []).filter((v: any) => v?.isAvailable);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const availAudios: any[] = (media.contents?.audios || []).filter((a: any) => a?.isAvailable);
+      if (availVideos.length === 0 || availAudios.length === 0) {
+        throw new Error('利用可能なDomand HLSストリームが見つかりません');
+      }
+
+      const bestAudioId = String(availAudios[0].id);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const outputs = availVideos.map((v: any) => [String(v.id), bestAudioId]);
+
+      const arResp = await proxiedFetch(
+        `https://nvapi.nicovideo.jp/v1/watch/${encodeURIComponent(id)}/access-rights/hls?actionTrackId=${encodeURIComponent(trackId)}`,
+        {
+          method: 'POST',
+          headers: {
+            'User-Agent': PRIVACY_USER_AGENTS[0],
+            'X-Frontend-Id': '6',
+            'X-Frontend-Version': '0',
+            'X-Request-With': 'https://www.nicovideo.jp',
+            'X-Access-Right-Key': String(media.accessRightKey),
+            'Content-Type': 'application/json',
+            ...(watchCookies.length ? { Cookie: watchCookies.join('; ') } : {}),
+          },
+          body: JSON.stringify({ outputs }),
+          signal: AbortSignal.timeout(8500),
+        },
+      );
+      if (!arResp.ok) throw new Error(`Domand HLS HTTP ${arResp.status}`);
+      const arCookies = arResp.headers.getSetCookie
+        ? arResp.headers.getSetCookie().map((c) => c.split(';')[0])
+        : [];
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const arJson = (await arResp.json()) as any;
+      const contentUrl = String(arJson?.data?.contentUrl || '').trim();
+      if (!contentUrl) throw new Error('HLSプレイリストURLの取得に失敗しました');
+
+      const combinedCookie = [...watchCookies, ...arCookies].filter(Boolean).join('; ');
+      const ckToken = registerHlsCookieSession(combinedCookie, 'nicovideo.jp');
+      const hlsProxyUrl =
+        `/api/v1/stream/hls-proxy?url=${encodeURIComponent(contentUrl)}` +
+        `&ref=${encodeURIComponent('https://www.nicovideo.jp/')}` +
+        (ckToken ? `&ck=${encodeURIComponent(ckToken)}` : '');
+
+      // Fetch comments from nvComment in parallel with related videos via tag search
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const tagsRaw: any[] = Array.isArray(w4?.tags?.items) ? w4.tags.items : [];
+      const tags = tagsRaw.map((t) => String(t?.name || '').trim()).filter(Boolean).slice(0, 12);
+
+      const nvComment = w4?.comment?.nvComment;
+      const commentsPromise = (async (): Promise<NiconicoCommentItem[]> => {
+        if (!nvComment?.server || !nvComment?.threadKey || !nvComment?.params) return [];
+        try {
+          const cr = await proxiedFetch(`${nvComment.server}/v1/threads`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Frontend-Id': '6',
+              'X-Frontend-Version': '0',
+              'User-Agent': PRIVACY_USER_AGENTS[0],
+            },
+            body: JSON.stringify({
+              params: nvComment.params,
+              threadKey: nvComment.threadKey,
+              additionals: {},
+            }),
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!cr.ok) return [];
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const cj = (await cr.json()) as any;
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const threads: any[] = Array.isArray(cj?.data?.threads) ? cj.data.threads : [];
+          const outComments: NiconicoCommentItem[] = [];
+          for (const th of threads) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const list: any[] = Array.isArray(th?.comments) ? th.comments : [];
+            for (const c of list) {
+              if (!c?.body) continue;
+              outComments.push({
+                id: String(c.id || `${th.id}_${c.no}`),
+                no: Number(c.no || 0),
+                vposMs: Number(c.vposMs || 0),
+                body: String(c.body),
+                commands: Array.isArray(c.commands) ? c.commands.map(String) : [],
+                postedAt: c.postedAt ? String(c.postedAt) : undefined,
+              });
+            }
+          }
+          return outComments.sort((a, b) => a.vposMs - b.vposMs).slice(0, 180);
+        } catch {
+          return [];
+        }
+      })();
+
+      const relatedPromise = (async (): Promise<NiconicoVideoItem[]> => {
+        const qTag = tags[0] || String(videoMeta.title || '').slice(0, 20);
+        if (!qTag) return [];
+        try {
+          const rr = await proxiedFetch(
+            `https://snapshot.search.nicovideo.jp/api/v2/snapshot/video/contents/search` +
+              `?q=${encodeURIComponent(qTag)}&targets=tags,title` +
+              `&fields=contentId,title,viewCounter,commentCounter,mylistCounter,lengthSeconds,thumbnailUrl` +
+              `&_sort=-viewCounter&_limit=12&_context=sushitube`,
+            { headers: { 'User-Agent': 'sushitube/2.6' }, signal: AbortSignal.timeout(4500) },
+          );
+          if (!rr.ok) return [];
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const rj = (await rr.json()) as any;
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const rows: any[] = Array.isArray(rj?.data) ? rj.data : [];
+          return rows
+            .filter((row) => String(row.contentId) !== id)
+            .slice(0, 10)
+            .map((row) => ({
+              id: String(row.contentId),
+              title: String(row.title || row.contentId),
+              thumbUrl: proxyNicoThumb(row.thumbnailUrl),
+              durationSeconds: Number(row.lengthSeconds || 0),
+              viewCount: Number(row.viewCounter || 0),
+              commentCount: Number(row.commentCounter || 0),
+              mylistCount: Number(row.mylistCounter || 0),
+            }));
+        } catch {
+          return [];
+        }
+      })();
+
+      const [comments, related] = await Promise.all([commentsPromise, relatedPromise]);
+
+      const detail: NiconicoWatchDetail = {
+        id: String(videoMeta.id || id),
+        title: String(videoMeta.title || id),
+        thumbUrl: proxyNicoThumb(videoMeta.thumbnail?.largeUrl || videoMeta.thumbnail?.url),
+        durationSeconds: Number(videoMeta.duration || 0),
+        viewCount: Number(videoMeta.count?.view || 0),
+        commentCount: Number(videoMeta.count?.comment || 0),
+        mylistCount: Number(videoMeta.count?.mylist || 0),
+        likeCount: Number(videoMeta.count?.like || 0),
+        publishedAt: videoMeta.registeredAt ? String(videoMeta.registeredAt) : undefined,
+        ownerName: ownerMeta?.nickname ? String(ownerMeta.nickname) : undefined,
+        description: String(videoMeta.description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+        tags,
+        hlsProxyUrl,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        qualities: availVideos.map((v: any) => ({
+          label: String(v.label || `${v.height}p`),
+          width: Number(v.width || 1280),
+          height: Number(v.height || 720),
+        })),
+        comments,
+        related,
+      };
+
+      const out = { ok: true, detail };
+      cacheSet(cacheKey, out, 180_000, 'niconico-watch');
+      res.setHeader('X-Cache', 'MISS');
+      res.json(out);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'ニコニコ動画の読み込みに失敗しました' });
+    }
   });
 
   // Start all isolated Origin Servers on loopback 127.0.0.1:3001 - 3025 (15 YT + 5 Niconico + 5 Web Proxy)

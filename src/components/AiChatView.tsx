@@ -60,7 +60,50 @@ import type {
   GitHubUserRepoSummary,
   GitHubUserResponse,
 } from '../types/invidious';
-import { probeApi, safeResponseJson } from '../lib/api';
+import { probeApi, safeResponseJson, toProxyImageUrl } from '../lib/api';
+
+function encodeTunnelJson(obj: unknown): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let bin = '';
+  const chunk = 8192;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+async function postProtectedAiTunnel(
+  target: 'chat' | 'builder',
+  payload: unknown,
+): Promise<Response> {
+  try {
+    const encoded = encodeTunnelJson({ t: target, p: payload });
+    const res = await fetch('/api/proxy/tunnel?srv=2', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ d: encoded }),
+    });
+    if (res.status !== 404 && res.status !== 405) {
+      return res;
+    }
+  } catch {
+    // Fallback to direct API route if tunnel encounters transport reset
+  }
+  return fetch(`/api/ai/${target}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+function rewriteBuilderPreviewHtml(html: string): string {
+  const raw = String(html || '');
+  if (!raw.trim()) return raw;
+  return raw.replace(
+    /https:\/\/cdn\.tailwindcss\.com(\/[^\s"'<>]*)?/gi,
+    (full) => `/api/proxy/asset?srv=2&allowJs=1&url=${encodeURIComponent(full)}`,
+  );
+}
 
 type StudioWorkspaceTab = 'chat' | 'builder';
 type BuilderRightTab = 'preview' | 'code' | 'github';
@@ -199,7 +242,8 @@ const DEFAULT_BUILDER_HTML = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/api/proxy/asset?srv=2&allowJs=1&url=https%3A%2F%2Fcdn.tailwindcss.com"></script>
+  <style>body{margin:0;background:#09090b;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;}</style>
   <title>寿司AI Studio Preview</title>
 </head>
 <body class="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-6">
@@ -210,7 +254,7 @@ const DEFAULT_BUILDER_HTML = `<!DOCTYPE html>
       左のパネルに作りたいサイトやアプリの内容を入力するか、画像・コードファイル・GitHubのファイルを添付して「サイト生成」を押すと、ここにライブプレビューが表示されます。
     </p>
     <div class="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-1.5 text-xs font-mono text-zinc-300">
-      Ready · Tailwind CSS + ES6 JS
+      Ready · Proxy Protected Tailwind CSS + ES6 JS
     </div>
   </div>
 </body>
@@ -1504,16 +1548,12 @@ export function AiChatView() {
 
     setSending(true);
     try {
-      const res = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: activeThread.mode,
-          modelId: activeModelMeta?.id || activeThread.modelId,
-          enableWebSearch,
-          attachments: attachedForTurn && attachedForTurn.length > 0 ? attachedForTurn : undefined,
-          messages: requestMessages.slice(-14),
-        }),
+      const res = await postProtectedAiTunnel('chat', {
+        mode: activeThread.mode,
+        modelId: activeModelMeta?.id || activeThread.modelId,
+        enableWebSearch,
+        attachments: attachedForTurn && attachedForTurn.length > 0 ? attachedForTurn : undefined,
+        messages: requestMessages.slice(-14),
       });
       const data = await safeResponseJson<AiChatResponse>(res);
       if (!res.ok || !data.ok) {
@@ -1641,24 +1681,20 @@ export function AiChatView() {
     setBuilderError(null);
 
     try {
-      const res = await fetch('/api/ai/builder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: promptText,
-          mode: activeMode,
-          modelId: activeModelMeta?.id || (activeMode === 'api' ? 'yaju-api-ultra' : 'yaju-code-architect'),
-          currentHtml: iterateOnCurrent ? builderHtml : undefined,
-          currentFiles: iterateOnCurrent
-            ? builderFiles.map((f) => ({ path: f.path, content: f.content }))
+      const res = await postProtectedAiTunnel('builder', {
+        prompt: promptText,
+        mode: activeMode,
+        modelId: activeModelMeta?.id || (activeMode === 'api' ? 'yaju-api-ultra' : 'yaju-code-architect'),
+        currentHtml: iterateOnCurrent ? builderHtml : undefined,
+        currentFiles: iterateOnCurrent
+          ? builderFiles.map((f) => ({ path: f.path, content: f.content }))
+          : undefined,
+        attachments: attachments.length > 0 ? attachments : undefined,
+        githubContext:
+          ghContextFiles.length > 0
+            ? { repo: ghRepoInput.trim() || DEFAULT_GITHUB_REPO, files: ghContextFiles }
             : undefined,
-          attachments: attachments.length > 0 ? attachments : undefined,
-          githubContext:
-            ghContextFiles.length > 0
-              ? { repo: ghRepoInput.trim() || DEFAULT_GITHUB_REPO, files: ghContextFiles }
-              : undefined,
-          enableWebSearch,
-        }),
+        enableWebSearch,
       });
       const data = await safeResponseJson<AiBuilderResponse>(res);
       if (!res.ok || !data.ok) {
@@ -2922,7 +2958,7 @@ export function AiChatView() {
                     <iframe
                       key={previewNonce}
                       title="AI Studio Live Preview"
-                      srcDoc={builderHtml}
+                      srcDoc={rewriteBuilderPreviewHtml(builderHtml)}
                       sandbox="allow-scripts allow-forms allow-modals allow-pointer-lock"
                       className="h-full w-full border-0 bg-white"
                     />
@@ -3003,8 +3039,9 @@ export function AiChatView() {
                         <div className="flex items-center gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                           {ghUser.avatarUrl && (
                             <img
-                              src={ghUser.avatarUrl}
+                              src={toProxyImageUrl(ghUser.avatarUrl, 2)}
                               alt={ghUser.login}
+                              referrerPolicy="no-referrer"
                               className="h-5 w-5 rounded-full"
                             />
                           )}

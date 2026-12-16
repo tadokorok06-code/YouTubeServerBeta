@@ -1119,3 +1119,134 @@ export interface SystemUpdateResponse {
   message: string;
   updatedAt: string;
 }
+
+// ---------------------------------------------------------------------------
+// Adult Video Hub (MissAV / Pornhub — Proxied HLS) & YouTube Shorts
+// ---------------------------------------------------------------------------
+export type AdultVideoSource = 'missav' | 'pornhub';
+
+export interface AdultVideoItem {
+  id: string;
+  source: AdultVideoSource;
+  sourceLabel: string;
+  code?: string;
+  title: string;
+  url: string;
+  thumbUrl: string;
+  durationLabel?: string;
+  durationSeconds?: number;
+  viewsLabel?: string;
+  ratingLabel?: string;
+  authorName?: string;
+  isUncensored?: boolean;
+  tags: string[];
+}
+
+export interface AdultVideoStreamQuality {
+  label: string;
+  height: number;
+  hlsProxyUrl: string;
+}
+
+export interface AdultVideoDetail {
+  id: string;
+  source: AdultVideoSource;
+  sourceLabel: string;
+  code?: string;
+  title: string;
+  url: string;
+  thumbUrl: string;
+  durationLabel?: string;
+  durationSeconds?: number;
+  viewsLabel?: string;
+  authorName?: string;
+  tags: string[];
+  hlsProxyUrl: string;
+  qualities: AdultVideoStreamQuality[];
+  related: AdultVideoItem[];
+}
+
+export interface AdultListResponse {
+  ok: boolean;
+  source: AdultVideoSource;
+  category: string;
+  query?: string;
+  page: number;
+  items: AdultVideoItem[];
+  elapsedMs: number;
+}
+
+// ---------------------------------------------------------------------------
+// X (Twitter) Video Save Ranking (20 items/page, HLS Playback)
+// ---------------------------------------------------------------------------
+export type XRankingPeriod = '24h' | 'realtime' | 'week';
+
+export interface XRankingVideoItem {
+  id: string;
+  rank: number;
+  title: string;
+  authorHandle?: string;
+  tweetUrl?: string;
+  thumbUrl: string;
+  mp4Url: string;
+  hlsUrl: string;
+  sourceLabel: string;
+  resolutionLabel?: string;
+}
+
+export interface XRankingResponse {
+  ok: boolean;
+  period: XRankingPeriod;
+  page: number;
+  perPage: number;
+  totalCount: number;
+  totalPages: number;
+  items: XRankingVideoItem[];
+  elapsedMs: number;
+}
+
+// ---------------------------------------------------------------------------
+// Niconico Video (Domand HLS + Danmaku Comments + Teiban/Snapshot Search)
+// ---------------------------------------------------------------------------
+export interface NiconicoVideoItem {
+  id: string;
+  title: string;
+  thumbUrl: string;
+  durationSeconds: number;
+  viewCount: number;
+  commentCount: number;
+  mylistCount: number;
+  likeCount?: number;
+  publishedAt?: string;
+  ownerName?: string;
+  rank?: number;
+}
+
+export interface NiconicoCommentItem {
+  id: string;
+  no: number;
+  vposMs: number;
+  body: string;
+  commands: string[];
+  postedAt?: string;
+}
+
+export interface NiconicoWatchDetail extends NiconicoVideoItem {
+  description: string;
+  tags: string[];
+  hlsProxyUrl: string;
+  qualities: { label: string; width: number; height: number }[];
+  comments: NiconicoCommentItem[];
+  related: NiconicoVideoItem[];
+}
+
+export interface NiconicoListResponse {
+  ok: boolean;
+  mode: 'ranking' | 'search';
+  genre?: string;
+  term?: string;
+  query?: string;
+  page: number;
+  items: NiconicoVideoItem[];
+  elapsedMs: number;
+}

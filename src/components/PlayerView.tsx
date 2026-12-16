@@ -90,6 +90,7 @@ import {
   resolveHlsStreamViaBridge,
   supportsNativeHls,
 } from '../lib/youtubeHlsBridge';
+import { BackgroundPreplayPool, getVideoBufferedAhead } from '../lib/fastPlayback';
 
 interface PlayerViewProps {
   videoId: string;
@@ -225,6 +226,15 @@ export function PlayerView({
   const stallTimerRef = useRef<number | null>(null);
   const skipBadgeTimerRef = useRef<number | null>(null);
   const activeVideoIdRef = useRef<string>(videoId);
+  const bgPreplayPoolRef = useRef<BackgroundPreplayPool | null>(null);
+  const instantStartDoneRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    bgPreplayPoolRef.current = new BackgroundPreplayPool(2);
+    return () => {
+      bgPreplayPoolRef.current?.dispose();
+    };
+  }, []);
 
   const checkLiveServers = async (refresh = false) => {
     setCheckingLive(true);
@@ -350,6 +360,7 @@ export function PlayerView({
     setBrowserResolvedMode(false);
     setMuxSeekOffsetSec(0);
     setHlsFallbackToGen(false);
+    instantStartDoneRef.current = false;
     setBridgeHlsUrl('');
     setBridgeHlsMeta(null);
     setBridgeHlsProxyFallback(false);
@@ -727,6 +738,37 @@ export function PlayerView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids: nextIds.slice(0, 2) }),
       }).catch(() => {});
+
+      // Silently pre-play/pre-buffer the next queued video (~2.2s) in the background
+      const topNextId = nextIds[0];
+      const warmTimer = window.setTimeout(() => {
+        if (!topNextId || activeVideoIdRef.current === topNextId) return;
+        fetchVideoCached(topNextId, false)
+          .then((res) => {
+            if (activeVideoIdRef.current === topNextId) return;
+            const d = res.data;
+            if (d.hlsProxyUrl) {
+              bgPreplayPoolRef.current?.warm(topNextId, d.hlsProxyUrl, true);
+            } else if (d.formatStreams?.[0]?.url) {
+              const p = d.formatStreams[0];
+              const srcParam = p.url.startsWith('http') ? `&src=${encodeURIComponent(p.url)}` : '';
+              bgPreplayPoolRef.current?.warm(
+                topNextId,
+                `/api/v1/stream/googlevideo/${encodeURIComponent(topNextId)}?itag=${encodeURIComponent(p.itag || '18')}&profile=fast${srcParam}`,
+                false,
+              );
+            } else {
+              bgPreplayPoolRef.current?.warm(
+                topNextId,
+                `/api/v1/hls/${encodeURIComponent(topNextId)}/index.m3u8`,
+                true,
+              );
+            }
+          })
+          .catch(() => {});
+      }, 650);
+
+      return () => window.clearTimeout(warmTimer);
     }
   }, [loading, rankedRecommendations]);
 
@@ -1214,13 +1256,15 @@ export function PlayerView({
       const isDirectBridgeHls = Boolean(bridgeHlsUrl) && activeVideoSrc === bridgeHlsUrl;
       const hls = new Hls({
         enableWorker: true,
-        maxBufferLength: 35,
-        maxMaxBufferLength: 75,
-        backBufferLength: 30,
-        maxBufferHole: 0.8,
-        highBufferWatchdogPeriod: 3,
+        lowLatencyMode: false,
+        maxBufferLength: 10,
+        maxMaxBufferLength: 40,
+        backBufferLength: 24,
+        maxBufferHole: 0.6,
+        highBufferWatchdogPeriod: 2,
         nudgeMaxRetry: 8,
         startFragPrefetch: true,
+        abrEwmaDefaultEstimate: 4_500_000,
         fragLoadingMaxRetry: 6,
         manifestLoadingMaxRetry: 4,
         levelLoadingMaxRetry: 4,
@@ -1228,9 +1272,26 @@ export function PlayerView({
       });
       hlsRef.current = hls;
       let recoveredMediaOnce = false;
+      instantStartDoneRef.current = false;
+
+      const tryInstantHlsStart = () => {
+        if (instantStartDoneRef.current) return;
+        const ahead = getVideoBufferedAhead(vEl);
+        if (ahead >= 1.6 || vEl.readyState >= 3) {
+          instantStartDoneRef.current = true;
+          vEl.playbackRate = playbackRate;
+          vEl.play().catch(() => {
+            vEl.muted = true;
+            vEl.play().catch(() => {});
+          });
+        }
+      };
 
       hls.loadSource(activeVideoSrc);
       hls.attachMedia(vEl);
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        tryInstantHlsStart();
+      });
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (typeof manualQuality === 'number' && hls.levels.length > 0) {
           let bestIdx = 0;
@@ -1249,10 +1310,7 @@ export function PlayerView({
           resumeTimeRef.current = 0;
         }
         vEl.playbackRate = playbackRate;
-        vEl.play().catch(() => {
-          vEl.muted = true;
-          vEl.play().catch(() => {});
-        });
+        tryInstantHlsStart();
       });
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (!data.fatal) return;
@@ -1858,9 +1916,27 @@ export function PlayerView({
               }
               el.playbackRate = playbackRate;
             }}
-            onCanPlay={() => {
+            onProgress={(e) => {
+              const el = e.currentTarget;
+              if (!instantStartDoneRef.current && el.paused && (getVideoBufferedAhead(el) >= 1.6 || el.readyState >= 3)) {
+                instantStartDoneRef.current = true;
+                el.play().catch(() => {
+                  el.muted = true;
+                  el.play().catch(() => {});
+                });
+              }
+            }}
+            onCanPlay={(e) => {
               clearStallWatchdog();
               setStreamError(null);
+              const el = e.currentTarget;
+              if (!instantStartDoneRef.current && el.paused) {
+                instantStartDoneRef.current = true;
+                el.play().catch(() => {
+                  el.muted = true;
+                  el.play().catch(() => {});
+                });
+              }
             }}
             onEnded={() => {
               if (autoPlayNext && nextQueuedVideo) {

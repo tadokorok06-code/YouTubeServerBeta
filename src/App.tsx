@@ -4,8 +4,10 @@ import {
   ArrowLeft,
   Blocks,
   BookOpen,
+  Clapperboard,
   Code2,
   Eye,
+  Film,
   Flame,
   Gamepad2,
   Globe,
@@ -21,6 +23,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
+  TrendingUp,
+  Tv,
   UserCheck,
   UserPlus,
   Users,
@@ -44,6 +48,10 @@ import { AiChatView } from './components/AiChatView';
 import { ScratchView } from './components/ScratchView';
 import { GamesView } from './components/GamesView';
 import { ProxyView } from './components/ProxyView';
+import { ShortsView } from './components/ShortsView';
+import { AdultVideoView } from './components/AdultVideoView';
+import { XRankingView } from './components/XRankingView';
+import { NiconicoView } from './components/NiconicoView';
 import { AuthModal } from './components/AuthModal';
 import { probeApi } from './lib/api';
 import { useAppSettings } from './lib/appSettings';
@@ -60,6 +68,7 @@ import type {
 type ActiveTab =
   | 'portal'
   | 'explorer'
+  | 'shorts'
   | 'trending'
   | 'player'
   | 'channel'
@@ -67,6 +76,9 @@ type ActiveTab =
   | 'proxy'
   | 'pixiv'
   | 'manga'
+  | 'adult'
+  | 'xranking'
+  | 'niconico'
   | 'scratch'
   | 'games'
   | 'favorites'
@@ -94,6 +106,7 @@ export default function App() {
   const [searchPlatform, setSearchPlatform] = useState<SearchPlatform>('youtube');
   const [headerQuery, setHeaderQuery] = useState('');
   const [submittedYtQuery, setSubmittedYtQuery] = useState('');
+  const [submittedNiconicoQuery, setSubmittedNiconicoQuery] = useState('');
   const [submittedPixivQuery, setSubmittedPixivQuery] = useState('');
   const [submittedMangaQuery, setSubmittedMangaQuery] = useState('');
   const [submittedScratchQuery, setSubmittedScratchQuery] = useState('');
@@ -242,6 +255,9 @@ export default function App() {
     if (searchPlatform === 'pixiv') {
       setSubmittedPixivQuery(finalTerm);
       setActiveTab('pixiv');
+    } else if (searchPlatform === 'niconico') {
+      setSubmittedNiconicoQuery(finalTerm);
+      setActiveTab('niconico');
     } else if (searchPlatform === 'manga') {
       setSubmittedMangaQuery(finalTerm);
       setActiveTab('manga');
@@ -260,6 +276,7 @@ export default function App() {
   const navigateTab = (tab: ActiveTab | PortalDestination) => {
     if (tab === 'explorer') setSubmittedYtQuery('');
     if (tab === 'pixiv') setSearchPlatform('pixiv');
+    else if (tab === 'niconico') setSearchPlatform('niconico');
     else if (tab === 'manga') setSearchPlatform('manga');
     else if (tab === 'scratch') setSearchPlatform('scratch');
     else if (tab === 'proxy') setSearchPlatform('proxy');
@@ -277,6 +294,9 @@ export default function App() {
     if (platform === 'pixiv') {
       setSubmittedPixivQuery(query);
       setActiveTab('pixiv');
+    } else if (platform === 'niconico') {
+      setSubmittedNiconicoQuery(query);
+      setActiveTab('niconico');
     } else if (platform === 'manga') {
       setSubmittedMangaQuery(query);
       setActiveTab('manga');
@@ -333,6 +353,7 @@ export default function App() {
   const guidePrimary = [
     { id: 'portal' as const, label: 'ポータル', icon: LayoutGrid },
     { id: 'explorer' as const, label: 'YouTube 動画', icon: Home },
+    { id: 'shorts' as const, label: 'YouTube ショート', icon: Clapperboard },
     { id: 'trending' as const, label: '急上昇', icon: Flame },
     { id: 'channel' as const, label: 'チャンネル', icon: Users },
     {
@@ -346,9 +367,12 @@ export default function App() {
   const guidePlatforms = [
     { id: 'ai' as const, label: '寿司AI', icon: Sparkles, accent: '#2563eb' },
     { id: 'proxy' as const, label: '寿司Proxy', icon: Globe, accent: '#ef4444' },
+    { id: 'niconico' as const, label: 'ニコニコ動画', icon: Tv, accent: '#22c55e' },
+    { id: 'xranking' as const, label: 'X 動画保存ランキング', icon: TrendingUp, accent: '#0ea5e9' },
     { id: 'games' as const, label: 'ゲーム (PeteZah)', icon: Gamepad2, accent: '#10b981' },
     { id: 'pixiv' as const, label: 'Pixiv / R-18', icon: ImageIcon, accent: '#0096fa' },
     { id: 'manga' as const, label: '漫画 / Raw (広告なし)', icon: BookOpen, accent: '#ff0033' },
+    { id: 'adult' as const, label: 'MissAV / Pornhub', icon: Film, accent: '#e11d48' },
     { id: 'scratch' as const, label: 'Scratch Explorer', icon: Blocks, accent: '#f59e0b' },
   ];
 
@@ -429,6 +453,7 @@ export default function App() {
               className="hidden sm:block h-11 rounded-l-full border border-r-0 border-zinc-300 dark:border-[#303030] bg-[#f8f8f8] dark:bg-[#1f1f1f] pl-3.5 pr-2 text-xs font-semibold text-[#0f0f0f] dark:text-[#f1f1f1] focus:outline-none shrink-0"
             >
               <option value="youtube">YouTube</option>
+              <option value="niconico">ニコニコ</option>
               <option value="proxy">寿司Proxy</option>
               <option value="pixiv">Pixiv</option>
               <option value="manga">漫画</option>
@@ -475,13 +500,15 @@ export default function App() {
                 placeholder={
                   searchPlatform === 'proxy'
                     ? 'URLまたは検索ワード (寿司Proxy)...'
-                    : searchPlatform === 'pixiv'
-                      ? 'Pixivタグ・作品検索...'
-                      : searchPlatform === 'manga'
-                        ? '漫画タイトル・漫画Raw検索...'
-                        : searchPlatform === 'scratch'
-                          ? 'Scratch 作品・@ユーザー・ID...'
-                          : 'YouTube動画を検索...'
+                    : searchPlatform === 'niconico'
+                      ? 'ニコニコ検索・sm動画ID...'
+                      : searchPlatform === 'pixiv'
+                        ? 'Pixivタグ・作品検索...'
+                        : searchPlatform === 'manga'
+                          ? '漫画タイトル・漫画Raw検索...'
+                          : searchPlatform === 'scratch'
+                            ? 'Scratch 作品・@ユーザー・ID...'
+                            : 'YouTube動画を検索...'
                 }
                 className="h-11 w-full rounded-l-full sm:rounded-l-none border border-zinc-300 dark:border-[#303030] bg-white dark:bg-[#121212] pl-4 pr-9 text-sm text-[#0f0f0f] dark:text-[#f1f1f1] placeholder:text-[#606060] dark:placeholder:text-[#888888] focus:border-blue-500 focus:outline-none"
               />
@@ -836,6 +863,13 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'shorts' && (
+            <ShortsView
+              onSelectVideo={handleSelectVideo}
+              onSelectChannel={handleSelectChannel}
+            />
+          )}
+
           {activeTab === 'player' && (
             <PlayerView
               videoId={selectedVideoId}
@@ -877,6 +911,17 @@ export default function App() {
             <MangaView
               externalSearchQuery={submittedMangaQuery}
               initialMangaRef={selectedMangaRef}
+            />
+          )}
+
+          {activeTab === 'adult' && <AdultVideoView />}
+
+          {activeTab === 'xranking' && <XRankingView />}
+
+          {activeTab === 'niconico' && (
+            <NiconicoView
+              externalSearchQuery={submittedNiconicoQuery}
+              onClearExternalSearch={() => setSubmittedNiconicoQuery('')}
             />
           )}
 

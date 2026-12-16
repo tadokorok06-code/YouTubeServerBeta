@@ -335,6 +335,7 @@ export function toProxyImageUrl(
     }
     if (
       host.endsWith('momon-ga.com') ||
+      host.endsWith('momon-ga.la') ||
       host.endsWith('momon-ga.me') ||
       host.endsWith('ddd-smart.net') ||
       host.endsWith('rawkuma.net') ||
@@ -352,11 +353,50 @@ export function toProxyImageUrl(
   }
 }
 
+export function toServerProxiedImageUrl(
+  rawUrl?: string,
+  cdn: ImageProxyCdn = loadAppSettings().imageProxyCdn,
+  serverNum: 1 | 2 | 3 | 4 | 5 = 2,
+): string {
+  if (!rawUrl) return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return trimmed;
+  if (trimmed.startsWith('/api/manga/image-proxy') || trimmed.startsWith('/api/pixiv/image-proxy')) {
+    return toProxyImageUrl(trimmed, serverNum, cdn);
+  }
+  if (trimmed.startsWith('/api/')) return trimmed;
+  return toProxyImageUrl(trimmed, serverNum, cdn);
+}
+
+export function nextServerMangaFallbackUrl(
+  rawUrl: string,
+  currentSrc: string,
+  preferredCdn: ImageProxyCdn = 'local',
+): string | null {
+  const targetRaw = unwrapImageProxyTarget(rawUrl);
+  const cdns: ImageProxyCdn[] = [preferredCdn, ...IMAGE_PROXY_CDN_ORDER.filter((c) => c !== preferredCdn)];
+  const candidates: string[] = cdns.map((c) => toServerProxiedImageUrl(rawUrl, c));
+  if (/^https?:\/\//i.test(targetRaw)) {
+    const srv2Asset = `/api/proxy/asset?srv=2&url=${encodeURIComponent(targetRaw)}`;
+    const srv5Asset = `/api/proxy/asset?srv=5&url=${encodeURIComponent(targetRaw)}`;
+    if (!candidates.includes(srv2Asset)) candidates.push(srv2Asset);
+    if (!candidates.includes(srv5Asset)) candidates.push(srv5Asset);
+  }
+  const idx = candidates.findIndex((u) => u === currentSrc || currentSrc.endsWith(u));
+  if (idx >= 0 && idx + 1 < candidates.length) return candidates[idx + 1];
+  if (idx < 0 && candidates.length > 0 && currentSrc !== candidates[0]) return candidates[0];
+  return null;
+}
+
 export function toDirectCdnImageUrl(
   rawUrl?: string,
   cdn: ImageProxyCdn = loadAppSettings().imageProxyCdn,
 ): string {
   if (!rawUrl) return '';
+  if (rawUrl.startsWith('/api/manga/image-proxy')) {
+    return toServerProxiedImageUrl(rawUrl, cdn);
+  }
   const target = unwrapImageProxyTarget(rawUrl);
   if (!/^https?:\/\//i.test(target)) return toProxyImageUrl(rawUrl, 2, cdn);
   if (cdn !== 'local') {
@@ -370,6 +410,9 @@ export function nextFallbackImageUrl(
   currentSrc: string,
   preferredCdn: ImageProxyCdn,
 ): string | null {
+  if (rawUrl.startsWith('/api/manga/image-proxy')) {
+    return nextServerMangaFallbackUrl(rawUrl, currentSrc, preferredCdn);
+  }
   const candidates = [preferredCdn, ...IMAGE_PROXY_CDN_ORDER.filter((c) => c !== preferredCdn)];
   const urls = candidates.map((c) => toDirectCdnImageUrl(rawUrl, c));
   const localApiUrl = toProxyImageUrl(rawUrl, 2, 'local');
@@ -379,4 +422,3 @@ export function nextFallbackImageUrl(
   if (idx < 0 && urls.length > 0 && currentSrc !== urls[0]) return urls[0];
   return null;
 }
-

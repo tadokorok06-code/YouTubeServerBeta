@@ -25,9 +25,9 @@ import type {
 } from '../types/invidious';
 import {
   IMAGE_PROXY_CDN_LIST,
-  nextFallbackImageUrl,
+  nextServerMangaFallbackUrl,
   probeApi,
-  toDirectCdnImageUrl,
+  toServerProxiedImageUrl,
 } from '../lib/api';
 import { useAppSettings } from '../lib/appSettings';
 import { formatSafeDate } from '../lib/dateFormat';
@@ -102,6 +102,8 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
   const [readerError, setReaderError] = useState<string | null>(null);
   const [readerMode, setReaderMode] = useState<'vertical' | 'paged'>('paged');
   const [pageIdx, setPageIdx] = useState(0);
+  const [failedPages, setFailedPages] = useState<Record<number, boolean>>({});
+  const [pageRetryNonce, setPageRetryNonce] = useState<Record<number, number>>({});
 
   useEffect(() => {
     if (externalSearchQuery.trim()) {
@@ -178,6 +180,8 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
     setReaderError(null);
     setReaderLoading(true);
     setPageIdx(0);
+    setFailedPages({});
+    setPageRetryNonce({});
     try {
       const chParam = chapterUrl ? `&chapterUrl=${encodeURIComponent(chapterUrl)}` : '';
       const res = await probeApi<{ ok: boolean; detail: MangaDetail }>(
@@ -210,7 +214,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
       if (next) {
         const preload = new Image();
         preload.referrerPolicy = 'no-referrer';
-        preload.src = toDirectCdnImageUrl(next, settings.imageProxyCdn);
+        preload.src = toServerProxiedImageUrl(next, settings.imageProxyCdn);
       }
     }
   }, [readerDetail, pageIdx, settings.imageProxyCdn]);
@@ -522,12 +526,12 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                     {!brokenThumbs[item.id] ? (
                       <img
                         key={`top-${item.id}-${settings.imageProxyCdn}`}
-                        src={toDirectCdnImageUrl(item.coverUrl, settings.imageProxyCdn)}
+                        src={toServerProxiedImageUrl(item.coverUrl, settings.imageProxyCdn)}
                         alt={displayTitle}
                         referrerPolicy="no-referrer"
                         onError={(e) => {
                           const el = e.currentTarget;
-                          const next = nextFallbackImageUrl(
+                          const next = nextServerMangaFallbackUrl(
                             item.coverUrl,
                             el.getAttribute('src') || el.src,
                             settings.imageProxyCdn,
@@ -652,13 +656,13 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                       {!brokenThumbs[item.id] ? (
                         <img
                           key={`${item.id}-${settings.imageProxyCdn}`}
-                          src={toDirectCdnImageUrl(item.coverUrl, settings.imageProxyCdn)}
+                          src={toServerProxiedImageUrl(item.coverUrl, settings.imageProxyCdn)}
                           alt={displayTitle}
                           loading="lazy"
                           referrerPolicy="no-referrer"
                           onError={(e) => {
                             const el = e.currentTarget;
-                            const next = nextFallbackImageUrl(
+                            const next = nextServerMangaFallbackUrl(
                               item.coverUrl,
                               el.getAttribute('src') || el.src,
                               settings.imageProxyCdn,
@@ -891,25 +895,49 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                   </span>
                 </button>
 
-                <img
-                  key={`${readerDetail.pages[pageIdx]}-${settings.imageProxyCdn}`}
-                  src={toDirectCdnImageUrl(readerDetail.pages[pageIdx], settings.imageProxyCdn)}
-                  alt={`${displayReaderTitle} - p.${pageIdx + 1}`}
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    const el = e.currentTarget;
-                    const raw = readerDetail.pages[pageIdx];
-                    const next = nextFallbackImageUrl(
-                      raw,
-                      el.getAttribute('src') || el.src,
-                      settings.imageProxyCdn,
-                    );
-                    if (next) {
-                      el.src = next;
-                    }
-                  }}
-                  className="max-h-[calc(100vh-110px)] w-auto max-w-full object-contain"
-                />
+                {failedPages[pageIdx] ? (
+                  <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/90 px-8 py-12 text-center">
+                    <p className="text-sm font-medium text-zinc-200">
+                      p.{pageIdx + 1} の読み込みに失敗しました（プロキシ再取得で復旧できます）
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFailedPages((prev) => ({ ...prev, [pageIdx]: false }));
+                        setPageRetryNonce((prev) => ({
+                          ...prev,
+                          [pageIdx]: (prev[pageIdx] || 0) + 1,
+                        }));
+                      }}
+                      className="flex min-h-[40px] items-center gap-2 rounded-xl bg-[#ff0033] px-5 text-xs font-bold text-white hover:opacity-90"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>プロキシ経由で再読み込み</span>
+                    </button>
+                  </div>
+                ) : (
+                  <img
+                    key={`${readerDetail.pages[pageIdx]}-${settings.imageProxyCdn}-${pageRetryNonce[pageIdx] || 0}`}
+                    src={`${toServerProxiedImageUrl(readerDetail.pages[pageIdx], settings.imageProxyCdn)}${pageRetryNonce[pageIdx] ? `&_retry=${pageRetryNonce[pageIdx]}` : ''}`}
+                    alt={`${displayReaderTitle} - p.${pageIdx + 1}`}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const el = e.currentTarget;
+                      const raw = readerDetail.pages[pageIdx];
+                      const next = nextServerMangaFallbackUrl(
+                        raw,
+                        el.getAttribute('src') || el.src,
+                        settings.imageProxyCdn,
+                      );
+                      if (next) {
+                        el.src = next;
+                      } else {
+                        setFailedPages((prev) => ({ ...prev, [pageIdx]: true }));
+                      }
+                    }}
+                    className="max-h-[calc(100vh-110px)] w-auto max-w-full object-contain"
+                  />
+                )}
 
                 <button
                   type="button"
@@ -929,27 +957,52 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
 
             {!readerLoading && readerDetail && readerDetail.pages.length > 0 && readerMode === 'vertical' && (
               <div className="flex w-full max-w-3xl flex-col items-center gap-2 py-4 px-2">
-                {readerDetail.pages.map((src, idx) => (
-                  <img
-                    key={`${src}-${idx}-${settings.imageProxyCdn}`}
-                    src={toDirectCdnImageUrl(src, settings.imageProxyCdn)}
-                    alt={`Page ${idx + 1}`}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      const el = e.currentTarget;
-                      const next = nextFallbackImageUrl(
-                        src,
-                        el.getAttribute('src') || el.src,
-                        settings.imageProxyCdn,
-                      );
-                      if (next) {
-                        el.src = next;
-                      }
-                    }}
-                    className="w-full h-auto rounded bg-zinc-900"
-                  />
-                ))}
+                {readerDetail.pages.map((src, idx) =>
+                  failedPages[idx] ? (
+                    <div
+                      key={`fail-${idx}`}
+                      className="flex w-full flex-col items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/90 py-10 text-center"
+                    >
+                      <p className="text-xs text-zinc-300">p.{idx + 1} の画像を取得できませんでした</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFailedPages((prev) => ({ ...prev, [idx]: false }));
+                          setPageRetryNonce((prev) => ({
+                            ...prev,
+                            [idx]: (prev[idx] || 0) + 1,
+                          }));
+                        }}
+                        className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#ff0033] px-4 text-xs font-bold text-white"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>プロキシで再取得</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <img
+                      key={`${src}-${idx}-${settings.imageProxyCdn}-${pageRetryNonce[idx] || 0}`}
+                      src={`${toServerProxiedImageUrl(src, settings.imageProxyCdn)}${pageRetryNonce[idx] ? `&_retry=${pageRetryNonce[idx]}` : ''}`}
+                      alt={`Page ${idx + 1}`}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const el = e.currentTarget;
+                        const next = nextServerMangaFallbackUrl(
+                          src,
+                          el.getAttribute('src') || el.src,
+                          settings.imageProxyCdn,
+                        );
+                        if (next) {
+                          el.src = next;
+                        } else {
+                          setFailedPages((prev) => ({ ...prev, [idx]: true }));
+                        }
+                      }}
+                      className="w-full h-auto rounded bg-zinc-900"
+                    />
+                  ),
+                )}
               </div>
             )}
           </div>

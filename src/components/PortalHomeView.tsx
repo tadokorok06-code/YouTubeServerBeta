@@ -5,10 +5,12 @@ import {
   Blocks,
   BookOpen,
   Check,
+  Clapperboard,
   Code2,
   Copy,
   ExternalLink,
   Eye,
+  Film,
   Flame,
   Gamepad2,
   Globe,
@@ -20,6 +22,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Terminal,
+  TrendingUp,
+  Tv,
   UserCheck,
   Users,
   X,
@@ -35,12 +39,16 @@ import { getWatchHistory } from '../lib/watchHistory';
 
 export type PortalDestination =
   | 'explorer'
+  | 'shorts'
   | 'trending'
   | 'channel'
   | 'ai'
   | 'proxy'
   | 'pixiv'
   | 'manga'
+  | 'adult'
+  | 'xranking'
+  | 'niconico'
   | 'scratch'
   | 'games'
   | 'favorites'
@@ -49,6 +57,7 @@ export type PortalDestination =
 
 export type PortalSearchTarget =
   | 'youtube'
+  | 'niconico'
   | 'proxy'
   | 'pixiv'
   | 'manga'
@@ -80,10 +89,18 @@ const DESTINATION_CARDS: {
   {
     id: 'explorer',
     title: 'YouTube 動画',
-    subtitle: '4K高画質再生・自動翻訳・コメント・15台クラスタ自動復旧',
+    subtitle: '4K高画質再生・自動翻訳・コメント・HLS高速再生',
     accentBg: 'bg-[#ff0033]/10 dark:bg-[#ff0033]/15',
     accentText: 'text-[#ff0033]',
     icon: Play,
+  },
+  {
+    id: 'shorts',
+    title: 'YouTube ショート',
+    subtitle: '縦型9:16ショート動画 · HLS専用の本家YouTube風プレイヤー',
+    accentBg: 'bg-pink-500/10 dark:bg-pink-500/15',
+    accentText: 'text-pink-600 dark:text-pink-400',
+    icon: Clapperboard,
   },
   {
     id: 'trending',
@@ -96,7 +113,7 @@ const DESTINATION_CARDS: {
   {
     id: 'ai',
     title: '寿司AI',
-    subtitle: '図解・比較表・SVGイラスト・サイト制作までこなす高速AIワークスペース',
+    subtitle: 'プロキシ保護通信・図解・比較表・サイト制作までこなす高速AI',
     accentBg: 'bg-purple-500/10 dark:bg-purple-500/15',
     accentText: 'text-purple-600 dark:text-purple-400',
     icon: Sparkles,
@@ -120,10 +137,34 @@ const DESTINATION_CARDS: {
   {
     id: 'manga',
     title: '漫画リーダー / 漫画Raw',
-    subtitle: '漫画Raw・モモンガッ・同人スマート（CDN画像プロキシ切替付）',
+    subtitle: '全ページプロキシ中継対応 · 漫画Raw・モモンガッ・同人スマート',
     accentBg: 'bg-rose-500/10 dark:bg-rose-500/15',
     accentText: 'text-rose-600 dark:text-rose-400',
     icon: BookOpen,
+  },
+  {
+    id: 'adult',
+    title: 'MissAV / Pornhub',
+    subtitle: 'HLS高速再生 · 日本語タイトル翻訳・無修正・トレンド検索',
+    accentBg: 'bg-red-500/10 dark:bg-red-500/15',
+    accentText: 'text-red-600 dark:text-red-400',
+    icon: Film,
+  },
+  {
+    id: 'xranking',
+    title: 'X 動画保存ランキング',
+    subtitle: '直近20件ごとのページ表示 · 24時間/リアルタイム/週間をHLS再生',
+    accentBg: 'bg-sky-500/10 dark:bg-sky-500/15',
+    accentText: 'text-sky-600 dark:text-sky-400',
+    icon: TrendingUp,
+  },
+  {
+    id: 'niconico',
+    title: 'ニコニコ動画',
+    subtitle: 'Domand HLS再生 · 弾幕コメント・ジャンル別ランキング・キーワード検索',
+    accentBg: 'bg-zinc-500/10 dark:bg-zinc-400/15',
+    accentText: 'text-zinc-800 dark:text-zinc-200',
+    icon: Tv,
   },
   {
     id: 'scratch',
@@ -136,7 +177,7 @@ const DESTINATION_CARDS: {
   {
     id: 'games',
     title: 'PeteZah ゲーム',
-    subtitle: '内蔵HTML5ゲーム6種＋PeteZah Games 大画面プレイ＆高速中継対応',
+    subtitle: '内蔵HTML5ゲーム6種＋プロキシ中継＆UV高速駆動対応のPeteZah Games',
     accentBg: 'bg-emerald-500/10 dark:bg-emerald-500/15',
     accentText: 'text-emerald-600 dark:text-emerald-400',
     icon: Gamepad2,
@@ -177,6 +218,7 @@ const UTILITY_CARDS: {
 
 const QUICK_PLATFORMS: { id: PortalSearchTarget; label: string; placeholder: string }[] = [
   { id: 'youtube', label: 'YouTube', placeholder: 'YouTube で動画やチャンネルを検索...' },
+  { id: 'niconico', label: 'ニコニコ動画', placeholder: 'ニコニコ動画のキーワード・sm動画IDを入力...' },
   { id: 'proxy', label: '寿司Proxy', placeholder: '開きたいURL (https://...) または検索ワードを入力...' },
   { id: 'pixiv', label: 'Pixiv', placeholder: 'Pixiv のタグ・作品名で検索 (例: 初音ミク)' },
   { id: 'manga', label: '漫画', placeholder: '作品名・漫画Raw・サークル名・タグを検索...' },

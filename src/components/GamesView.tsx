@@ -21,9 +21,11 @@ import {
   ShieldCheck,
   Trophy,
   X,
+  Zap,
 } from 'lucide-react';
 import type { ArcadeGameItem, GamePlatform, GamesCatalogResponse } from '../types/invidious';
 import { probeApi } from '../lib/api';
+import { encodeUvProxyUrl, ensureUvRuntimeReady } from '../lib/uvProxy';
 
 type PlatformFilter = 'all' | GamePlatform;
 
@@ -1090,7 +1092,9 @@ export function GamesView() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [activeGame, setActiveGame] = useState<ArcadeGameItem | null>(null);
-  const [launchMode, setLaunchMode] = useState<'proxy' | 'embed'>('proxy');
+  const [launchMode, setLaunchMode] = useState<'proxy' | 'uv' | 'embed'>('proxy');
+  const [uvGameUrl, setUvGameUrl] = useState<string | null>(null);
+  const [uvInitializing, setUvInitializing] = useState(false);
   const [iframeNonce, setIframeNonce] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -1160,7 +1164,20 @@ export function GamesView() {
   const handleOpenGame = (item: ArcadeGameItem) => {
     setActiveGame(item);
     setLaunchMode('proxy');
+    setUvGameUrl(null);
     setIframeNonce((n) => n + 1);
+    if (item.platform !== 'builtin' && item.playUrl) {
+      setUvInitializing(true);
+      void ensureUvRuntimeReady('wisp')
+        .then((ok) => {
+          if (ok) {
+            const encoded = encodeUvProxyUrl(item.playUrl);
+            if (encoded) setUvGameUrl(encoded);
+          }
+        })
+        .catch(() => {})
+        .finally(() => setUvInitializing(false));
+    }
   };
 
   useEffect(() => {
@@ -1344,7 +1361,32 @@ export function GamesView() {
                       }`}
                     >
                       <ShieldCheck className="h-3.5 w-3.5" />
-                      <span>高速中継</span>
+                      <span>サーバー中継</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!uvGameUrl && !uvInitializing) {
+                          setUvInitializing(true);
+                          const ok = await ensureUvRuntimeReady('wisp');
+                          setUvInitializing(false);
+                          if (ok) {
+                            const encoded = encodeUvProxyUrl(activeGame.playUrl);
+                            if (encoded) setUvGameUrl(encoded);
+                          }
+                        }
+                        setLaunchMode('uv');
+                        setIframeNonce((n) => n + 1);
+                      }}
+                      className={`flex h-9 items-center gap-1.5 rounded-lg px-3 font-semibold whitespace-nowrap shrink-0 ${
+                        launchMode === 'uv'
+                          ? 'bg-purple-600 text-white'
+                          : 'border border-zinc-200 dark:border-[#2e2e36] text-[#52525b] dark:text-[#d4d4d8]'
+                      }`}
+                    >
+                      <Zap className="h-3.5 w-3.5" />
+                      <span>{uvInitializing ? 'UV準備中...' : '高速UVプロキシ'}</span>
                     </button>
 
                     {activeGame.embedUrl && (
@@ -1366,13 +1408,13 @@ export function GamesView() {
                     )}
 
                     <a
-                      href={activeGame.playUrl}
+                      href={activeGame.proxyPlayUrl || activeGame.playUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-[#2e2e36] px-3 font-semibold text-[#52525b] dark:text-[#d4d4d8] hover:bg-zinc-100 dark:hover:bg-[#22222a] whitespace-nowrap shrink-0"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
-                      <span>元ページ</span>
+                      <span>別タブで開く</span>
                     </a>
                   </>
                 )}
@@ -1430,14 +1472,16 @@ export function GamesView() {
               <div className="flex-1 min-h-0 flex flex-col gap-2">
                 <div className="flex-1 min-h-0 w-full overflow-hidden rounded-xl border border-zinc-200 dark:border-[#2a2a32] bg-black">
                   <iframe
-                    key={`${activeGame.id}-${launchMode}-${iframeNonce}`}
+                    key={`${activeGame.id}-${launchMode}-${uvGameUrl || 'srv'}-${iframeNonce}`}
                     src={
-                      launchMode === 'embed' && activeGame.embedUrl
-                        ? activeGame.embedUrl
-                        : activeGame.proxyPlayUrl
+                      launchMode === 'uv' && uvGameUrl
+                        ? uvGameUrl
+                        : launchMode === 'embed' && activeGame.embedUrl
+                          ? activeGame.embedUrl
+                          : activeGame.proxyPlayUrl
                     }
                     title={activeGame.title}
-                    sandbox="allow-forms allow-scripts allow-same-origin allow-popups allow-pointer-lock allow-modals"
+                    sandbox="allow-forms allow-scripts allow-same-origin allow-popups allow-pointer-lock allow-modals allow-downloads"
                     allow="autoplay; fullscreen; gamepad; pointer-lock"
                     allowFullScreen
                     referrerPolicy="no-referrer"
@@ -1445,7 +1489,7 @@ export function GamesView() {
                   />
                 </div>
                 <p className="text-xs text-[#71717a] shrink-0">
-                  読み込みに時間がかかる場合や操作できない場合は「高速中継」/「直接ソース」の切替、または「全画面」をご利用ください。
+                  「サーバー中継」または「高速UVプロキシ」で学校フィルタを回避して動作します。動かないゲームは上部ボタンでモードを切り替えてください。
                 </p>
               </div>
             )}
