@@ -955,6 +955,58 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
               </div>
             )}
 
+            {/* Related Manga Shown on Final Page of Paged Mode */}
+            {!readerLoading &&
+              readerDetail &&
+              readerMode === 'paged' &&
+              readerDetail.pages.length > 0 &&
+              pageIdx >= readerDetail.pages.length - 1 &&
+              readerDetail.related &&
+              readerDetail.related.length > 0 && (
+                <section className="w-full max-w-5xl border-t border-zinc-800 bg-[#0d0d10] px-4 py-6">
+                  <div className="mb-4 flex items-center justify-between">
+                    <h4 className="text-sm sm:text-base font-bold text-white">
+                      読み終わりました · 関連するおすすめ漫画
+                    </h4>
+                    <span className="text-xs text-zinc-400 tabular-nums">
+                      {readerDetail.related.length} 作品
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                    {readerDetail.related.map((rel) => (
+                      <button
+                        key={`rel-pg-${rel.id}`}
+                        type="button"
+                        onClick={() => openReader(rel)}
+                        className="group flex flex-col gap-1.5 text-left"
+                      >
+                        <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-zinc-900 border border-zinc-800 group-hover:border-[#ff0033]">
+                          <img
+                            src={toServerProxiedImageUrl(rel.coverUrl, settings.imageProxyCdn)}
+                            alt={rel.title}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              const el = e.currentTarget;
+                              const next = nextServerMangaFallbackUrl(
+                                rel.coverUrl,
+                                el.getAttribute('src') || el.src,
+                                settings.imageProxyCdn,
+                              );
+                              if (next) el.src = next;
+                            }}
+                            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                          />
+                        </div>
+                        <p className="text-[11px] font-semibold leading-snug text-zinc-200 group-hover:text-[#ff0033] line-clamp-2">
+                          {rel.title}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
             {!readerLoading && readerDetail && readerDetail.pages.length > 0 && readerMode === 'vertical' && (
               <div className="flex w-full max-w-3xl flex-col items-center gap-2 py-4 px-2">
                 {readerDetail.pages.map((src, idx) =>
@@ -1002,6 +1054,52 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                       className="w-full h-auto rounded bg-zinc-900"
                     />
                   ),
+                )}
+
+                {/* Related Manga Shown After Finishing Vertical Scroll Reading */}
+                {readerDetail.related && readerDetail.related.length > 0 && (
+                  <section className="mt-8 w-full rounded-2xl border border-zinc-800 bg-[#111115] p-5">
+                    <div className="mb-4 flex items-center justify-between">
+                      <h4 className="text-sm sm:text-base font-bold text-white">
+                        次の作品を読む · 関連するおすすめ漫画
+                      </h4>
+                      <span className="text-xs text-zinc-400 tabular-nums">
+                        {readerDetail.related.length} 作品
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                      {readerDetail.related.map((rel) => (
+                        <button
+                          key={`rel-vt-${rel.id}`}
+                          type="button"
+                          onClick={() => openReader(rel)}
+                          className="group flex flex-col gap-1.5 text-left"
+                        >
+                          <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-zinc-900 border border-zinc-800 group-hover:border-[#ff0033]">
+                            <img
+                              src={toServerProxiedImageUrl(rel.coverUrl, settings.imageProxyCdn)}
+                              alt={rel.title}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                const el = e.currentTarget;
+                                const next = nextServerMangaFallbackUrl(
+                                  rel.coverUrl,
+                                  el.getAttribute('src') || el.src,
+                                  settings.imageProxyCdn,
+                                );
+                                if (next) el.src = next;
+                              }}
+                              className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                            />
+                          </div>
+                          <p className="text-xs font-semibold leading-snug text-zinc-200 group-hover:text-[#ff0033] line-clamp-2">
+                            {rel.title}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
                 )}
               </div>
             )}

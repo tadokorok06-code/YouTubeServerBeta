@@ -20,12 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AdultAuthorProfileResponse,
   AdultListResponse,
   AdultVideoDetail,
   AdultVideoItem,
   AdultVideoSource,
 } from '../types/invidious';
-import { probeApi } from '../lib/api';
+import { nextOpaqueImageFallbackUrl, probeApi } from '../lib/api';
 import {
   attachFastHlsVideo,
   BackgroundPreplayPool,
@@ -80,6 +81,12 @@ export function AdultVideoView() {
   const [autoMuted, setAutoMuted] = useState(false);
   const [isTheaterExpanded, setIsTheaterExpanded] = useState(false);
 
+  // Author/Uploader Works Page State
+  const [authorView, setAuthorView] = useState<{ site: AdultVideoSource; name: string; url?: string } | null>(null);
+  const [authorProfile, setAuthorProfile] = useState<AdultAuthorProfileResponse | null>(null);
+  const [authorLoading, setAuthorLoading] = useState(false);
+  const [authorPage, setAuthorPage] = useState(1);
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsInstanceRef = useRef<Hls | null>(null);
   const attachRef = useRef<FastAttachHandle | null>(null);
@@ -102,14 +109,47 @@ export function AdultVideoView() {
       try {
         const cleanQ = q.trim();
         const endpoint = cleanQ
-          ? `/api/adult/search?site=${encodeURIComponent(targetSite)}&q=${encodeURIComponent(cleanQ)}&page=${p}`
-          : `/api/adult/list?site=${encodeURIComponent(targetSite)}&category=${encodeURIComponent(cat)}&page=${p}`;
+          ? `/api/meta/${encodeURIComponent(targetSite)}?mode=search&q=${encodeURIComponent(cleanQ)}&page=${p}`
+          : `/api/meta/${encodeURIComponent(targetSite)}?mode=list&category=${encodeURIComponent(cat)}&page=${p}`;
         const res = await probeApi<AdultListResponse>(endpoint);
         setItems(res.data.items || []);
       } catch (err) {
         setError(err instanceof Error ? err.message : '動画一覧の取得に失敗しました');
       } finally {
         setLoading(false);
+      }
+    },
+    [],
+  );
+
+  const openAuthorPage = useCallback(
+    async (targetSite: AdultVideoSource, name: string, url?: string, pg = 1) => {
+      if (!name && !url) return;
+      setAuthorView({ site: targetSite, name: name || '投稿者', url });
+      setAuthorPage(pg);
+      setAuthorLoading(true);
+      setSelectedItem(null);
+      setDetail(null);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      try {
+        const qs = new URLSearchParams({ mode: 'author', page: String(pg) });
+        if (name) qs.set('author', name);
+        if (url) qs.set('url', url);
+        const res = await probeApi<AdultAuthorProfileResponse>(
+          `/api/meta/${encodeURIComponent(targetSite)}?${qs.toString()}`,
+        );
+        setAuthorProfile(res.data);
+      } catch {
+        setAuthorProfile({
+          ok: true,
+          source: targetSite,
+          author: { name: name || '投稿者', url },
+          page: pg,
+          items: [],
+          elapsedMs: 0,
+        });
+      } finally {
+        setAuthorLoading(false);
       }
     },
     [],
@@ -126,7 +166,7 @@ export function AdultVideoView() {
       if (cached) return cached;
       try {
         const res = await probeApi<{ ok: boolean; detail: AdultVideoDetail }>(
-          `/api/adult/detail?site=${encodeURIComponent(item.source)}&id=${encodeURIComponent(item.id)}&url=${encodeURIComponent(item.url)}`,
+          `/api/meta/${encodeURIComponent(item.source)}?mode=detail&id=${encodeURIComponent(item.id)}&url=${encodeURIComponent(item.url)}`,
         );
         if (res.data?.detail) {
           detailCacheRef.current.set(cacheKey, res.data.detail);
@@ -156,7 +196,7 @@ export function AdultVideoView() {
         let resolved = detailCacheRef.current.get(cacheKey) || null;
         if (!resolved) {
           const res = await probeApi<{ ok: boolean; detail: AdultVideoDetail }>(
-            `/api/adult/detail?site=${encodeURIComponent(item.source)}&id=${encodeURIComponent(item.id)}&url=${encodeURIComponent(item.url)}`,
+            `/api/meta/${encodeURIComponent(item.source)}?mode=detail&id=${encodeURIComponent(item.id)}&url=${encodeURIComponent(item.url)}`,
           );
           if (!res.data?.ok || !res.data?.detail) {
             throw new Error('HLSストリームを取得できませんでした');
@@ -206,11 +246,18 @@ export function AdultVideoView() {
 
     setBuffering(true);
     setDetailError(null);
+    const fallbacks = [
+      detail?.hlsProxyUrl || '',
+      ...(detail?.qualities?.map((q) => q.hlsProxyUrl) || []),
+    ].filter((u) => Boolean(u) && u !== streamUrl);
+    let retriedFresh = false;
     attachRef.current = attachFastHlsVideo({
       video: videoRef.current,
       src: streamUrl,
       isHls: true,
-      minBufferTriggerSeconds: 1.6,
+      fallbackUrls: fallbacks,
+      minBufferTriggerSeconds: 0.4,
+      stallTimeoutMs: 7500,
       autoPlay: true,
       onHlsInstance: (hls) => {
         hlsInstanceRef.current = hls;
@@ -218,6 +265,29 @@ export function AdultVideoView() {
       onAutoMuted: () => setAutoMuted(true),
       onInstantStarted: () => setBuffering(false),
       onFatalError: (msg) => {
+        if (!retriedFresh && selectedItem) {
+          retriedFresh = true;
+          const cacheKey = `${selectedItem.source}:${selectedItem.id}`;
+          detailCacheRef.current.delete(cacheKey);
+          void probeApi<{ ok: boolean; detail: AdultVideoDetail }>(
+            `/api/meta/${encodeURIComponent(selectedItem.source)}?mode=detail&id=${encodeURIComponent(selectedItem.id)}&url=${encodeURIComponent(selectedItem.url)}&fresh=1`,
+          )
+            .then((r) => {
+              if (r.data?.detail?.hlsProxyUrl) {
+                detailCacheRef.current.set(cacheKey, r.data.detail);
+                setDetail(r.data.detail);
+                setSelectedQualityUrl(r.data.detail.hlsProxyUrl);
+              } else {
+                setBuffering(false);
+                setDetailError(`HLS再生エラー: ${msg}`);
+              }
+            })
+            .catch(() => {
+              setBuffering(false);
+              setDetailError(`HLS再生エラー: ${msg}`);
+            });
+          return;
+        }
         setBuffering(false);
         setDetailError(`HLS再生エラー: ${msg}`);
       },
@@ -237,6 +307,8 @@ export function AdultVideoView() {
     setPage(1);
     setActiveQuery('');
     setSearchInput('');
+    setAuthorView(null);
+    setAuthorProfile(null);
   };
 
   const activeCategories = CATEGORIES_BY_SITE[site];
@@ -515,7 +587,20 @@ export function AdultVideoView() {
                 {(detail?.authorName || selectedItem.authorName) && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span>{detail?.authorName || selectedItem.authorName}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openAuthorPage(
+                          detail?.source || selectedItem.source,
+                          detail?.authorName || selectedItem.authorName || '',
+                          detail?.authorUrl || selectedItem.authorUrl,
+                          1,
+                        )
+                      }
+                      className="font-semibold text-rose-500 hover:underline"
+                    >
+                      {detail?.authorName || selectedItem.authorName} の投稿一覧を見る
+                    </button>
                   </>
                 )}
                 {(detail?.durationLabel || selectedItem.durationLabel) && (
@@ -569,8 +654,12 @@ export function AdultVideoView() {
                       loading="lazy"
                       referrerPolicy="no-referrer"
                       onError={(e) => {
-                        if (!e.currentTarget.src.startsWith('data:')) {
-                          e.currentTarget.src = makeSvgThumbFallback(rel.title, rel.sourceLabel);
+                        const el = e.currentTarget;
+                        const next = nextOpaqueImageFallbackUrl(el.getAttribute('src') || el.src);
+                        if (next) {
+                          el.src = next;
+                        } else if (!el.src.startsWith('data:')) {
+                          el.src = makeSvgThumbFallback(rel.title, rel.sourceLabel);
                         }
                       }}
                       className="h-16 w-28 rounded-lg object-cover bg-zinc-900 shrink-0"
@@ -590,8 +679,54 @@ export function AdultVideoView() {
         </section>
       )}
 
+      {/* Author / Uploader Works Page Banner */}
+      {authorView && (
+        <section className="flex flex-col gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/5 dark:bg-rose-950/20 p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              {authorProfile?.author?.avatarUrl ? (
+                <img
+                  src={authorProfile.author.avatarUrl}
+                  alt={authorView.name}
+                  referrerPolicy="no-referrer"
+                  className="h-12 w-12 rounded-full object-cover bg-zinc-900 shrink-0 ring-2 ring-rose-500/40"
+                />
+              ) : (
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-600 text-white font-bold shrink-0">
+                  {authorView.name.charAt(0).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0">
+                <h2 className="text-base sm:text-lg font-extrabold text-[#0f0f0f] dark:text-white truncate">
+                  {authorProfile?.author?.name || authorView.name}
+                </h2>
+                <p className="text-xs text-[#606060] dark:text-[#a1a1aa] tabular-nums">
+                  {authorView.site === 'pornhub' ? 'Pornhub' : 'MissAV'} 投稿者ページ · {authorProfile?.items?.length || 0} 件表示（ページ {authorPage}）
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthorView(null);
+                setAuthorProfile(null);
+              }}
+              className="flex h-9 items-center gap-1 rounded-xl bg-zinc-900 dark:bg-white px-4 text-xs font-bold text-white dark:text-black hover:opacity-90 shrink-0"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              <span>一覧に戻る</span>
+            </button>
+          </div>
+          {authorProfile?.author?.bio && (
+            <p className="text-xs leading-relaxed text-[#52525b] dark:text-zinc-300 line-clamp-3">
+              {authorProfile.author.bio}
+            </p>
+          )}
+        </section>
+      )}
+
       {/* Video Grid */}
-      {loading ? (
+      {(authorView ? authorLoading : loading) ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {Array.from({ length: 12 }).map((_, i) => (
             <div key={i} className="flex flex-col gap-2">
@@ -601,7 +736,7 @@ export function AdultVideoView() {
             </div>
           ))}
         </div>
-      ) : error && items.length === 0 ? (
+      ) : !authorView && error && items.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-zinc-200 dark:border-[#27272e] bg-zinc-50 dark:bg-[#15151a] py-16 text-center">
           <p className="text-sm text-[#606060] dark:text-[#aaaaaa]">{error}</p>
           <button
@@ -612,7 +747,7 @@ export function AdultVideoView() {
             再読み込み
           </button>
         </div>
-      ) : items.length === 0 ? (
+      ) : (authorView ? (authorProfile?.items || []) : items).length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-zinc-200 dark:border-[#27272e] bg-zinc-50 dark:bg-[#15151a] py-16 text-center">
           <p className="text-sm text-[#606060] dark:text-[#aaaaaa]">
             動画が見つかりませんでした。検索ワードやカテゴリを変更してみてください。
@@ -620,7 +755,7 @@ export function AdultVideoView() {
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
-          {items.map((item) => {
+          {(authorView ? (authorProfile?.items || []) : items).map((item) => {
             const isSelected =
               selectedItem?.id === item.id && selectedItem?.source === item.source;
             return (
@@ -643,8 +778,12 @@ export function AdultVideoView() {
                     loading="lazy"
                     referrerPolicy="no-referrer"
                     onError={(e) => {
-                      if (!e.currentTarget.src.startsWith('data:')) {
-                        e.currentTarget.src = makeSvgThumbFallback(item.title, item.sourceLabel);
+                      const el = e.currentTarget;
+                      const next = nextOpaqueImageFallbackUrl(el.getAttribute('src') || el.src);
+                      if (next) {
+                        el.src = next;
+                      } else if (!el.src.startsWith('data:')) {
+                        el.src = makeSvgThumbFallback(item.title, item.sourceLabel);
                       }
                     }}
                     className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
@@ -672,11 +811,30 @@ export function AdultVideoView() {
                   >
                     {item.title}
                   </button>
-                  <p className="text-[11px] text-[#606060] dark:text-[#9c9ca6] truncate tabular-nums">
-                    {[item.sourceLabel, item.code || item.authorName, item.viewsLabel]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </p>
+                  <div className="flex items-center gap-1.5 text-[11px] text-[#606060] dark:text-[#9c9ca6] truncate tabular-nums">
+                    <span>{item.sourceLabel}</span>
+                    {item.authorName && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void openAuthorPage(item.source, item.authorName || '', item.authorUrl, 1);
+                          }}
+                          className="truncate hover:text-rose-500 hover:underline font-medium"
+                        >
+                          {item.authorName}
+                        </button>
+                      </>
+                    )}
+                    {item.viewsLabel && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">{item.viewsLabel}</span>
+                      </>
+                    )}
+                  </div>
                 </div>
               </article>
             );
@@ -685,23 +843,36 @@ export function AdultVideoView() {
       )}
 
       {/* Pagination */}
-      {!loading && items.length > 0 && (
+      {!(authorView ? authorLoading : loading) && (authorView ? (authorProfile?.items || []) : items).length > 0 && (
         <div className="flex items-center justify-center gap-3 pt-2">
           <button
             type="button"
-            disabled={page <= 1}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            disabled={(authorView ? authorPage : page) <= 1}
+            onClick={() => {
+              if (authorView) {
+                const nextP = Math.max(1, authorPage - 1);
+                void openAuthorPage(authorView.site, authorView.name, authorView.url, nextP);
+              } else {
+                setPage((p) => Math.max(1, p - 1));
+              }
+            }}
             className="flex h-11 items-center gap-1 rounded-xl bg-zinc-100 dark:bg-[#222229] px-5 text-xs font-semibold text-[#0f0f0f] dark:text-white disabled:opacity-40 whitespace-nowrap"
           >
             <ChevronLeft className="h-4 w-4" />
             <span>前へ</span>
           </button>
           <span className="font-mono text-xs font-semibold text-[#606060] dark:text-[#aaaaaa] tabular-nums">
-            ページ {page}
+            ページ {authorView ? authorPage : page}
           </span>
           <button
             type="button"
-            onClick={() => setPage((p) => p + 1)}
+            onClick={() => {
+              if (authorView) {
+                void openAuthorPage(authorView.site, authorView.name, authorView.url, authorPage + 1);
+              } else {
+                setPage((p) => p + 1);
+              }
+            }}
             className="flex h-11 items-center gap-1 rounded-xl bg-zinc-100 dark:bg-[#222229] px-5 text-xs font-semibold text-[#0f0f0f] dark:text-white whitespace-nowrap"
           >
             <span>次へ</span>

@@ -17,9 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CommentsResponse,
   FastResolveStreamResponse,
   SearchVideoItem,
   SushiHybridResponse,
+  VideoResponse,
 } from '../types/invidious';
 import {
   fetchVideoCached,
@@ -34,8 +36,8 @@ import {
   type FastAttachHandle,
 } from '../lib/fastPlayback';
 import {
-  createBridgeHlsLoader,
-  resolveHlsStreamViaBridge,
+  createTurboHlsLoader,
+  raceHlsResolvers,
 } from '../lib/youtubeHlsBridge';
 
 interface ShortsViewProps {
@@ -73,6 +75,11 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
   const [retryNonce, setRetryNonce] = useState(0);
   const [progressPct, setProgressPct] = useState(0);
   const [copiedShare, setCopiedShare] = useState(false);
+
+  const [metaById, setMetaById] = useState<Record<string, VideoResponse>>({});
+  const [commentsById, setCommentsById] = useState<Record<string, CommentsResponse>>({});
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [loadingComments, setLoadingComments] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const attachRef = useRef<FastAttachHandle | null>(null);
@@ -125,34 +132,39 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
 
   const activeShort = items[currentIdx] || null;
 
-  // HLS-only resolver (YouTube Bridge HLS -> Direct HLS Proxy -> Server HLS Generator)
+  // Ultra-fast HLS-only resolver: race bridge + fast-resolve + sushi with Promise.any instead of blocking on slowest
   const resolveHlsOnly = useCallback(async (videoId: string): Promise<ResolvedShortHls> => {
     const cached = detailCacheRef.current.get(videoId);
     if (cached) return cached;
 
-    const [bridgeRes, fastRes, sushiRes] = await Promise.all([
-      resolveHlsStreamViaBridge(videoId, false).catch(() => null),
-      probeApi<FastResolveStreamResponse>(`/api/v1/stream/fast-resolve/${encodeURIComponent(videoId)}`)
-        .then((r) => r.data)
-        .catch(() => null),
-      probeApi<SushiHybridResponse>(`/api/sushi/v1/video/${encodeURIComponent(videoId)}`)
-        .then((r) => r.data)
-        .catch(() => null),
-    ]);
+    const tryBridge = async (): Promise<ResolvedShortHls> => {
+      const bridgeRes = await raceHlsResolvers(videoId, false);
+      if (bridgeRes?.url && !bridgeRes.url.includes('/api/v1/stream/hls-gen/')) {
+        return { url: bridgeRes.url, useBridgeLoader: true };
+      }
+      throw new Error('no bridge hls');
+    };
+    const tryFast = async (): Promise<ResolvedShortHls> => {
+      const r = await probeApi<FastResolveStreamResponse>(`/api/v1/stream/fast-resolve/${encodeURIComponent(videoId)}`);
+      if (r.data?.hlsProxyUrl && !r.data.hlsProxyUrl.includes('/api/v1/stream/hls-gen/')) {
+        return { url: r.data.hlsProxyUrl, useBridgeLoader: false };
+      }
+      throw new Error('no fast hls');
+    };
+    const trySushi = async (): Promise<ResolvedShortHls> => {
+      const r = await probeApi<SushiHybridResponse>(`/api/sushi/v1/video/${encodeURIComponent(videoId)}`);
+      if (r.data?.hlsProxyUrl && !r.data.hlsProxyUrl.includes('/api/v1/stream/hls-gen/')) {
+        return { url: r.data.hlsProxyUrl, useBridgeLoader: false };
+      }
+      throw new Error('no sushi hls');
+    };
 
-    if (bridgeRes?.url && !bridgeRes.url.includes('/api/v1/stream/hls-gen/')) {
-      const resolved: ResolvedShortHls = { url: bridgeRes.url, useBridgeLoader: true };
-      detailCacheRef.current.set(videoId, resolved);
-      return resolved;
-    }
-
-    const directHls = [fastRes?.hlsProxyUrl, sushiRes?.hlsProxyUrl].find(
-      (u) => typeof u === 'string' && u.length > 0 && !u.includes('/api/v1/stream/hls-gen/'),
-    );
-    if (directHls) {
-      const resolved: ResolvedShortHls = { url: directHls, useBridgeLoader: false };
-      detailCacheRef.current.set(videoId, resolved);
-      return resolved;
+    try {
+      const winner = await Promise.any([tryBridge(), tryFast(), trySushi()]);
+      detailCacheRef.current.set(videoId, winner);
+      return winner;
+    } catch {
+      // fall through to cached video detail or HLS generator
     }
 
     try {
@@ -174,6 +186,52 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
     return genFallback;
   }, []);
 
+  // Fetch uploader avatar, like count, and comments in background for active Short & prefetch N+1
+  useEffect(() => {
+    if (!activeShort) return;
+    const vidId = activeShort.videoId;
+    let cancelled = false;
+
+    if (!metaById[vidId]) {
+      fetchVideoCached(vidId, false)
+        .then((res) => {
+          if (!cancelled && res.data) {
+            setMetaById((prev) => (prev[vidId] ? prev : { ...prev, [vidId]: res.data }));
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (!commentsById[vidId]) {
+      setLoadingComments(true);
+      probeApi<CommentsResponse>(`/api/v1/comments/${encodeURIComponent(vidId)}`)
+        .then((res) => {
+          if (!cancelled && res.data) {
+            setCommentsById((prev) => ({ ...prev, [vidId]: res.data }));
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoadingComments(false);
+        });
+    }
+
+    const nextShort = items[currentIdx + 1];
+    if (nextShort && !metaById[nextShort.videoId]) {
+      fetchVideoCached(nextShort.videoId, false)
+        .then((res) => {
+          if (!cancelled && res.data) {
+            setMetaById((prev) => (prev[nextShort.videoId] ? prev : { ...prev, [nextShort.videoId]: res.data }));
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeShort, currentIdx, items, metaById, commentsById]);
+
   // Attach HLS stream with silent instant playback and background pre-warming
   useEffect(() => {
     attachRef.current?.destroy();
@@ -191,14 +249,15 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
       if (cancelled || !videoRef.current) return;
 
       videoRef.current.muted = muted;
-      const customLoader = hlsStream.useBridgeLoader ? createBridgeHlsLoader() : undefined;
+      const customLoader = hlsStream.useBridgeLoader ? createTurboHlsLoader() : undefined;
 
       attachRef.current = attachFastHlsVideo({
         video: videoRef.current,
         src: hlsStream.url,
         isHls: true,
         hlsLoader: customLoader,
-        minBufferTriggerSeconds: 1.6,
+        fallbackUrls: [`/api/v1/stream/hls-gen/${encodeURIComponent(activeShort.videoId)}/index.m3u8`],
+        minBufferTriggerSeconds: 0.35,
         autoPlay: true,
         onAutoMuted: () => setMuted(true),
         onInstantStarted: () => setBuffering(false),
@@ -211,7 +270,7 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
               video: videoRef.current,
               src: genUrl,
               isHls: true,
-              minBufferTriggerSeconds: 1.6,
+              minBufferTriggerSeconds: 0.35,
               autoPlay: true,
               onAutoMuted: () => setMuted(true),
               onInstantStarted: () => setBuffering(false),
@@ -233,7 +292,7 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
         if (!nextItem) continue;
         void resolveHlsOnly(nextItem.videoId).then((nextHls) => {
           if (cancelled) return;
-          const nextLoader = nextHls.useBridgeLoader ? createBridgeHlsLoader() : undefined;
+          const nextLoader = nextHls.useBridgeLoader ? createTurboHlsLoader() : undefined;
           bgPoolRef.current?.warm(nextItem.videoId, nextHls.url, true, nextLoader);
         });
       }
@@ -309,7 +368,18 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
       )
     : '';
 
-  const authorInitial = (activeShort?.author || 'Y').trim().charAt(0).toUpperCase();
+  const activeMeta = activeShort ? metaById[activeShort.videoId] : undefined;
+  const activeCommentsData = activeShort ? commentsById[activeShort.videoId] : undefined;
+  const activeAuthorName = activeMeta?.author || activeShort?.author || 'YouTube';
+  const activeAuthorId = activeMeta?.authorId || activeShort?.authorId || '';
+  const activeAuthorAvatar = activeMeta?.authorThumbnails?.[0]?.url
+    ? toProxyImageUrl(activeMeta.authorThumbnails[0].url)
+    : activeShort?.authorThumbnails?.[0]?.url
+      ? toProxyImageUrl(activeShort.authorThumbnails[0].url)
+      : '';
+  const activeLikeCount = typeof activeMeta?.likeCount === 'number' && activeMeta.likeCount > 0 ? activeMeta.likeCount : 0;
+  const activeCommentCount = activeCommentsData?.commentCount ?? activeCommentsData?.comments?.length ?? 0;
+  const authorInitial = activeAuthorName.trim().charAt(0).toUpperCase();
 
   return (
     <div className="flex flex-col gap-4">
@@ -523,22 +593,31 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
                 <div className="pointer-events-auto flex items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => activeShort.authorId && onSelectChannel?.(activeShort.authorId)}
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#ff0033] text-xs font-bold text-white shadow-sm"
+                    onClick={() => activeAuthorId && onSelectChannel?.(activeAuthorId)}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#ff0033] text-xs font-bold text-white shadow-sm ring-1 ring-white/25"
                   >
-                    {authorInitial}
+                    {activeAuthorAvatar ? (
+                      <img
+                        src={activeAuthorAvatar}
+                        alt={activeAuthorName}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      authorInitial
+                    )}
                   </button>
                   <button
                     type="button"
-                    onClick={() => activeShort.authorId && onSelectChannel?.(activeShort.authorId)}
+                    onClick={() => activeAuthorId && onSelectChannel?.(activeAuthorId)}
                     className="text-[13px] font-semibold text-white hover:underline truncate max-w-[160px]"
                   >
-                    @{activeShort.author || 'YouTube'}
+                    @{activeAuthorName}
                   </button>
-                  {activeShort.authorId && (
+                  {activeAuthorId && (
                     <button
                       type="button"
-                      onClick={() => onSelectChannel?.(activeShort.authorId)}
+                      onClick={() => onSelectChannel?.(activeAuthorId)}
                       className="h-8 rounded-full bg-white px-3.5 text-xs font-semibold text-[#0f0f0f] hover:bg-zinc-200 transition-colors whitespace-nowrap shrink-0"
                     >
                       チャンネル
@@ -587,21 +666,25 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
                   <ThumbsUp className={`h-5 w-5 ${activeFav ? 'fill-current' : ''}`} />
                 </button>
                 <span className="text-[11px] font-medium text-[#0f0f0f] dark:text-[#f1f1f1] tabular-nums">
-                  {activeShort.viewCount ? formatCompactNumber(activeShort.viewCount) : '高評価'}
+                  {activeLikeCount > 0 ? formatCompactNumber(activeLikeCount) : '高評価'}
                 </span>
               </div>
 
               <div className="flex flex-col items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => onSelectVideo(activeShort.videoId)}
-                  aria-label="コメント・詳細を見る"
-                  className="flex h-12 w-12 items-center justify-center rounded-full bg-[#f2f2f2] dark:bg-[#272727] text-[#0f0f0f] dark:text-white hover:bg-[#e5e5e5] dark:hover:bg-[#3f3f3f] transition-colors"
+                  onClick={() => setCommentsOpen((o) => !o)}
+                  aria-label="コメントを開く"
+                  className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                    commentsOpen
+                      ? 'bg-[#0f0f0f] text-white dark:bg-white dark:text-[#0f0f0f]'
+                      : 'bg-[#f2f2f2] dark:bg-[#272727] text-[#0f0f0f] dark:text-white hover:bg-[#e5e5e5] dark:hover:bg-[#3f3f3f]'
+                  }`}
                 >
                   <MessageSquareText className="h-5 w-5" />
                 </button>
-                <span className="text-[11px] font-medium text-[#0f0f0f] dark:text-[#f1f1f1]">
-                  詳細
+                <span className="text-[11px] font-medium text-[#0f0f0f] dark:text-[#f1f1f1] tabular-nums">
+                  {activeCommentCount > 0 ? formatCompactNumber(activeCommentCount) : 'コメント'}
                 </span>
               </div>
 
@@ -638,6 +721,77 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
               </div>
             </div>
           </div>
+
+          {/* Slide-over Shorts Comments Drawer */}
+          {commentsOpen && (
+            <div className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[380px] flex-col border-l border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0f0f0f] shadow-2xl md:static md:ml-4 md:h-[min(81vh,750px)] md:w-[340px] md:rounded-2xl md:border md:shadow-xl overflow-hidden">
+              <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-[#0f0f0f] dark:text-white">コメント</h3>
+                  {activeCommentCount > 0 && (
+                    <span className="text-xs text-[#606060] dark:text-[#aaaaaa] tabular-nums">
+                      {formatCompactNumber(activeCommentCount)}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCommentsOpen(false)}
+                  aria-label="コメントを閉じる"
+                  className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[#f2f2f2] dark:hover:bg-[#272727]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                {loadingComments && !activeCommentsData ? (
+                  <div className="flex items-center justify-center py-12">
+                    <Loader2 className="h-6 w-6 animate-spin text-[#ff0033]" />
+                  </div>
+                ) : activeCommentsData?.comments?.length ? (
+                  activeCommentsData.comments.map((cm) => {
+                    const av = cm.authorThumbnails?.[0]?.url ? toProxyImageUrl(cm.authorThumbnails[0].url) : '';
+                    return (
+                      <div key={cm.commentId} className="flex gap-2.5 text-left">
+                        <div className="h-8 w-8 shrink-0 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800 flex items-center justify-center text-xs font-bold">
+                          {av ? (
+                            <img src={av} alt={cm.author} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                          ) : (
+                            (cm.author || '?').charAt(0).toUpperCase()
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-baseline gap-2">
+                            <span className="text-xs font-semibold text-[#0f0f0f] dark:text-white truncate">
+                              {cm.author}
+                            </span>
+                            {cm.publishedText && (
+                              <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa] shrink-0">
+                                {cm.publishedText}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs leading-relaxed text-[#0f0f0f] dark:text-zinc-200 whitespace-pre-wrap break-words">
+                            {cm.content}
+                          </p>
+                          {cm.likeCount > 0 && (
+                            <div className="flex items-center gap-1 text-[11px] text-[#606060] dark:text-[#aaaaaa] tabular-nums">
+                              <ThumbsUp className="h-3 w-3" />
+                              <span>{formatCompactNumber(cm.likeCount)}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <p className="py-10 text-center text-xs text-[#606060] dark:text-[#aaaaaa]">
+                    コメントはまだありません
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Right-Edge Floating Navigation Arrows (Official YouTube Shorts Style) */}
           <div className="hidden md:flex fixed right-6 top-1/2 -translate-y-1/2 flex-col items-center gap-3 z-20">

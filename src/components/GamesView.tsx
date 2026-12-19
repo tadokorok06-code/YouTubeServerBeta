@@ -1472,17 +1472,17 @@ export function GamesView() {
               <div className="flex-1 min-h-0 flex flex-col gap-2">
                 <div className="flex-1 min-h-0 w-full overflow-hidden rounded-xl border border-zinc-200 dark:border-[#2a2a32] bg-black">
                   <iframe
-                    key={`${activeGame.id}-${launchMode}-${uvGameUrl || 'srv'}-${iframeNonce}`}
+                    key={`${activeGame.id}-${launchMode}-${launchMode === 'uv' ? uvGameUrl || 'pending' : 'direct'}-${iframeNonce}`}
                     src={
                       launchMode === 'uv' && uvGameUrl
                         ? uvGameUrl
-                        : launchMode === 'embed' && activeGame.embedUrl
-                          ? activeGame.embedUrl
+                        : launchMode === 'embed'
+                          ? (activeGame.embedUrl || activeGame.playUrl)
                           : activeGame.proxyPlayUrl
                     }
                     title={activeGame.title}
-                    sandbox="allow-forms allow-scripts allow-same-origin allow-popups allow-pointer-lock allow-modals allow-downloads"
-                    allow="autoplay; fullscreen; gamepad; pointer-lock"
+                    sandbox="allow-forms allow-scripts allow-same-origin allow-popups allow-pointer-lock allow-modals allow-downloads allow-orientation-lock"
+                    allow="autoplay; fullscreen; gamepad; pointer-lock; accelerometer; gyroscope; clipboard-read; clipboard-write"
                     allowFullScreen
                     referrerPolicy="no-referrer"
                     className="h-full w-full border-0"

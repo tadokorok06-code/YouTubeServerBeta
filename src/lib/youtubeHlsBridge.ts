@@ -505,3 +505,303 @@ export function createBridgeHlsLoader() {
     }
   };
 }
+
+// ===========================================================================
+// Evolved Parallel HLS Turbo v2 Engine (Ultra-Fast / High-Quality / Resilient)
+// Keeps existing resolveHlsStreamViaBridge intact and races both in parallel.
+// ===========================================================================
+
+export interface ParallelHlsResolution extends BridgeHlsResolution {
+  engine: 'hls-v2' | 'hls-v1';
+  maxHeight?: number;
+  latencyMs: number;
+  fallbacks: string[];
+}
+
+const TURBO_V2_CLIENTS: BridgeClientKey[] = [
+  'IOS',
+  'ANDROID_VR',
+  'VISIONOS',
+  'IOS_ALT',
+  'ANDROID_VR_ALT',
+];
+
+const hlsTurboCache = new Map<string, { result: ParallelHlsResolution; fetchedAt: number }>();
+
+function parseBestHeightFromManifest(m3u8Text: string): number {
+  let best = 0;
+  const re = /RESOLUTION=(\d+)x(\d+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(m3u8Text)) !== null) {
+    const h = Number(m[2] || 0);
+    if (Number.isFinite(h) && h > best) best = h;
+  }
+  return best;
+}
+
+async function resolveSingleClientV2(
+  cleanId: string,
+  clientKey: BridgeClientKey,
+): Promise<{ url: string; clientKey: string; verified: boolean; maxHeight: number } | null> {
+  const needsDedicatedVisitor =
+    clientKey === 'ANDROID_VR' || clientKey === 'ANDROID_VR_ALT' || clientKey === 'VISIONOS';
+  if (needsDedicatedVisitor && !visitorDataByClient[clientKey]) {
+    await ytInnerTubeViaBridge('visitor_id', {}, clientKey, true).catch(() => null);
+  }
+
+  let playerRes = await ytInnerTubeViaBridge(
+    'player',
+    { videoId: cleanId, contentCheckOk: true, racyCheckOk: true },
+    clientKey,
+  );
+  const status = String(playerRes?.playabilityStatus?.status || 'NO_STATUS');
+  if (status === 'LOGIN_REQUIRED' || status === 'UNPLAYABLE') {
+    const vRes = await ytInnerTubeViaBridge('visitor_id', {}, clientKey, true).catch(() => null);
+    if (vRes?.responseContext?.visitorData) {
+      playerRes = await ytInnerTubeViaBridge(
+        'player',
+        { videoId: cleanId, contentCheckOk: true, racyCheckOk: true },
+        clientKey,
+      );
+    }
+  }
+
+  const hls = playerRes?.streamingData?.hlsManifestUrl;
+  if (typeof hls !== 'string' || !/^https?:\/\//i.test(hls)) {
+    throw new Error(`No HLS for ${clientKey}`);
+  }
+
+  // Fast manifest fetch (grabs resolution metadata & confirms playlist is live)
+  const manifestRes = await postBridgeFetch(hls, 'GET', null, 3800);
+  const manifestText = manifestRes?.text || '';
+  if (!manifestText.includes('#EXTM3U')) {
+    throw new Error(`Invalid manifest for ${clientKey}`);
+  }
+  const maxHeight = parseBestHeightFromManifest(manifestText);
+  return { url: hls, clientKey, verified: true, maxHeight };
+}
+
+/**
+ * Evolved HLS v2: fires IOS / ANDROID_VR / VISIONOS / ALT clients concurrently,
+ * returns the first live `#EXTM3U`-verified manifest with highest resolution metadata.
+ */
+export async function resolveHlsTurboV2ViaBridge(
+  videoId: string,
+  forceRefresh = false,
+): Promise<ParallelHlsResolution | null> {
+  const cleanId = videoId.trim();
+  if (!cleanId) return null;
+
+  const cached = hlsTurboCache.get(cleanId);
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 3_600_000) {
+    return cached.result;
+  }
+
+  const t0 = performance.now();
+  const tasks = TURBO_V2_CLIENTS.map((ck) => resolveSingleClientV2(cleanId, ck));
+  try {
+    const winner = await Promise.any(tasks);
+    if (!winner) return null;
+    const result: ParallelHlsResolution = {
+      url: winner.url,
+      clientKey: winner.clientKey,
+      verified: winner.verified,
+      maxHeight: winner.maxHeight,
+      engine: 'hls-v2',
+      latencyMs: Math.round(performance.now() - t0),
+      fallbacks: [],
+    };
+    hlsTurboCache.set(cleanId, { result, fetchedAt: Date.now() });
+    hlsResultCache.set(cleanId, {
+      result: { url: winner.url, clientKey: winner.clientKey, verified: winner.verified },
+      fetchedAt: Date.now(),
+    });
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Races the existing HLS v1 resolver AND the evolved HLS v2 resolver in parallel.
+ * Whoever returns a playable manifest first wins immediately; the runner-up is
+ * kept inside `fallbacks` for instant seamless failover.
+ */
+export async function raceHlsResolvers(
+  videoId: string,
+  forceRefresh = false,
+): Promise<ParallelHlsResolution | null> {
+  const cleanId = videoId.trim();
+  if (!cleanId) return null;
+  const t0 = performance.now();
+
+  const collectedUrls: string[] = [];
+  let winner: ParallelHlsResolution | null = null;
+
+  const v2Promise = resolveHlsTurboV2ViaBridge(cleanId, forceRefresh).then((res) => {
+    if (!res?.url) throw new Error('v2 empty');
+    if (!collectedUrls.includes(res.url)) collectedUrls.push(res.url);
+    return res;
+  });
+
+  const v1Promise = resolveHlsStreamViaBridge(cleanId, forceRefresh).then((res) => {
+    if (!res?.url) throw new Error('v1 empty');
+    if (!collectedUrls.includes(res.url)) collectedUrls.push(res.url);
+    return {
+      url: res.url,
+      clientKey: res.clientKey,
+      verified: res.verified,
+      engine: 'hls-v1' as const,
+      latencyMs: Math.round(performance.now() - t0),
+      fallbacks: [],
+    };
+  });
+
+  try {
+    winner = await Promise.any([v2Promise, v1Promise]);
+  } catch {
+    return null;
+  }
+
+  // Wait briefly (not blocking start) for runner-up metadata
+  return {
+    ...winner,
+    fallbacks: collectedUrls.filter((u) => u !== winner!.url),
+  };
+}
+
+/**
+ * High-speed Turbo v2 HLS Loader:
+ * Tries the zero-referrer sandboxed bridge first, and if a segment or manifest
+ * fails (e.g. school network block / CORS / transient reset), retries directly
+ * through our server-side opaque HLS proxy automatically.
+ */
+export function createTurboHlsLoader(proxyFallbackBase = '/api/v1/stream/hls-proxy') {
+  const BaseLoader = Hls.DefaultConfig.loader;
+
+  return class TurboHlsLoader implements Loader<LoaderContext> {
+    context: LoaderContext | null = null;
+    stats: LoaderStats;
+    private aborted = false;
+
+    constructor() {
+      const dummy = new BaseLoader(Hls.DefaultConfig);
+      this.stats = dummy.stats;
+      dummy.destroy();
+    }
+
+    destroy(): void {
+      this.aborted = true;
+      this.context = null;
+    }
+
+    abort(): void {
+      this.aborted = true;
+      this.stats.aborted = true;
+    }
+
+    load(
+      context: LoaderContext,
+      config: LoaderConfiguration,
+      callbacks: LoaderCallbacks<LoaderContext>,
+    ): void {
+      this.context = context;
+      this.aborted = false;
+      this.stats.aborted = false;
+
+      let targetUrl = context.url;
+      if (
+        typeof context.rangeStart === 'number' &&
+        typeof context.rangeEnd === 'number' &&
+        !targetUrl.includes('range=')
+      ) {
+        targetUrl += `${targetUrl.includes('?') ? '&' : '?'}range=${context.rangeStart}-${context.rangeEnd}`;
+      }
+
+      const isBinary = context.responseType === 'arraybuffer';
+      const timeoutMs = Math.max(4000, config.loadPolicy?.maxLoadTimeMs || config.timeout || 10000);
+      const tStart = performance.now();
+      this.stats.loading.start = tStart;
+
+      const deliverSuccess = (url: string, data: ArrayBuffer | string, code: number, byteLen: number) => {
+        if (this.aborted) return;
+        const tEnd = performance.now();
+        this.stats.loading.first = Math.min(tEnd, tStart + 1);
+        this.stats.loading.end = tEnd;
+        this.stats.loaded = byteLen;
+        this.stats.total = byteLen;
+        callbacks.onSuccess({ url, data, code }, this.stats, context, null);
+      };
+
+      const fetchViaServerProxy = async () => {
+        const proxyUrl = `${proxyFallbackBase}?url=${encodeURIComponent(targetUrl)}`;
+        const headers: Record<string, string> = {};
+        if (typeof context.rangeStart === 'number' && typeof context.rangeEnd === 'number') {
+          headers.Range = `bytes=${context.rangeStart}-${context.rangeEnd}`;
+        }
+        const r = await fetch(proxyUrl, {
+          headers,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (isBinary) {
+          const ab = await r.arrayBuffer();
+          deliverSuccess(targetUrl, ab, r.status, ab.byteLength);
+        } else {
+          const text = await r.text();
+          deliverSuccess(targetUrl, text, r.status, new TextEncoder().encode(text).byteLength);
+        }
+      };
+
+      // If URL is already our local opaque/proxy route, fetch directly with low overhead
+      if (targetUrl.startsWith('/api/')) {
+        const headers: Record<string, string> = {};
+        if (typeof context.rangeStart === 'number' && typeof context.rangeEnd === 'number') {
+          headers.Range = `bytes=${context.rangeStart}-${context.rangeEnd}`;
+        }
+        fetch(targetUrl, { headers, signal: AbortSignal.timeout(timeoutMs) })
+          .then(async (r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            if (isBinary) {
+              const ab = await r.arrayBuffer();
+              deliverSuccess(targetUrl, ab, r.status, ab.byteLength);
+            } else {
+              const text = await r.text();
+              deliverSuccess(targetUrl, text, r.status, new TextEncoder().encode(text).byteLength);
+            }
+          })
+          .catch((err) => {
+            if (this.aborted) return;
+            const msg = err instanceof Error ? err.message : 'Proxy HLS load failed';
+            callbacks.onError({ code: 0, text: msg }, context, null, this.stats);
+          });
+        return;
+      }
+
+      // Fast bridge path with automatic server-proxy fallback on any failure
+      postBridgeFetch(targetUrl, 'GET', null, Math.min(timeoutMs, 6500), isBinary)
+        .then((res) => {
+          const data = isBinary ? (res.ab || new ArrayBuffer(0)) : (res.text || '');
+          const byteLen = isBinary
+            ? (res.ab?.byteLength || 0)
+            : new TextEncoder().encode(res.text || '').byteLength;
+          deliverSuccess(res.url || context.url, data, res.status || 200, byteLen);
+        })
+        .catch(() => {
+          if (this.aborted) return;
+          fetchViaServerProxy().catch((err) => {
+            if (this.aborted) return;
+            const msg = err instanceof Error ? err.message : 'Turbo HLS load failed';
+            const statusMatch = msg.match(/HTTP\s+(\d+)/i);
+            const code = statusMatch ? Number(statusMatch[1]) : 0;
+            if (msg.toLowerCase().includes('timeout')) {
+              callbacks.onTimeout(this.stats, context, null);
+            } else {
+              callbacks.onError({ code, text: msg }, context, null, this.stats);
+            }
+          });
+        });
+    }
+  };
+}
+

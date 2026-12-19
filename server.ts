@@ -21,6 +21,7 @@ import dns from 'dns/promises';
 import net from 'net';
 import type {
   AdaptiveFormat,
+  AdultAuthorProfileResponse,
   AdultListResponse,
   AdultVideoDetail,
   AdultVideoItem,
@@ -78,6 +79,7 @@ import type {
   PixivIllustItem,
   PixivPageItem,
   PixivSearchResponse,
+  PixivUserProfileResponse,
   ProxyInspectResponse,
   ProxySearchResponse,
   ProxySearchResult,
@@ -6708,6 +6710,354 @@ async function startServer(): Promise<void> {
     return token;
   }
 
+  // Opaque URL codec so client-facing proxy routes (/api/m/:tok, /api/p/:tok) never leak target hostnames
+  const OPAQUE_PROXY_KEY = Buffer.from(process.env.PROXY_TOKEN_KEY || 'sushi-opaque-v1-key-9f3c2a7d', 'utf8');
+
+  interface OpaqueProxyPayload {
+    u: string;
+    r?: string;
+    c?: string;
+  }
+
+  function xorMaskBuffer(buf: Buffer): Buffer {
+    const out = Buffer.allocUnsafe(buf.length);
+    for (let i = 0; i < buf.length; i++) {
+      out[i] = buf[i] ^ OPAQUE_PROXY_KEY[i % OPAQUE_PROXY_KEY.length];
+    }
+    return out;
+  }
+
+  function encodeProxyToken(url: string, referer?: string, ckToken?: string): string {
+    const payload: OpaqueProxyPayload = { u: url };
+    if (referer) payload.r = referer;
+    if (ckToken) payload.c = ckToken;
+    const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+    return `s1_${xorMaskBuffer(raw).toString('base64url')}`;
+  }
+
+  function decodeProxyToken(tok: string): OpaqueProxyPayload | null {
+    const clean = String(tok || '').trim();
+    if (!clean.startsWith('s1_') || clean.length < 6 || clean.length > 4096) return null;
+    try {
+      const enc = Buffer.from(clean.slice(3), 'base64url');
+      const dec = xorMaskBuffer(enc).toString('utf8');
+      const parsed = JSON.parse(dec) as OpaqueProxyPayload;
+      if (!parsed || typeof parsed.u !== 'string' || !/^https?:\/\//i.test(parsed.u)) return null;
+      return {
+        u: parsed.u,
+        r: typeof parsed.r === 'string' && /^https?:\/\//i.test(parsed.r) ? parsed.r : undefined,
+        c: typeof parsed.c === 'string' && parsed.c.trim() ? parsed.c.trim() : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function makeOpaqueImageUrl(rawUrl?: string, referer?: string): string {
+    const clean = String(rawUrl || '').trim();
+    if (!clean) return '';
+    if (clean.startsWith('data:') || clean.startsWith('blob:') || clean.startsWith('/api/m/')) return clean;
+    const abs = clean.startsWith('//') ? `https:${clean}` : clean;
+    if (!/^https?:\/\//i.test(abs)) return '';
+    return `/api/m/${encodeProxyToken(abs, referer)}`;
+  }
+
+  function makeOpaqueMediaUrl(rawUrl: string, referer?: string, ckToken?: string): string {
+    const clean = String(rawUrl || '').trim();
+    if (!clean || !/^https?:\/\//i.test(clean)) return '';
+    return `/api/p/${encodeProxyToken(clean, referer, ckToken)}`;
+  }
+
+  // Opaque image proxy (/api/m/:tok) — avoids AVIF for Safari/iPad compatibility and enforces SSRF + MIME checks
+  app.get('/api/m/:tok', async (req, res) => {
+    const payload = decodeProxyToken(String(req.params.tok || ''));
+    if (!payload) {
+      res.status(400).end();
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = await assertSafeExternalUrl(payload.u);
+    } catch {
+      res.status(403).end();
+      return;
+    }
+
+    const fbParam = String(req.query.fb || '0').trim();
+    const fbMode = fbParam === '1' ? 'wsrv' : fbParam === '2' ? 'wp' : fbParam === '3' ? 'ddg' : 'origin';
+    const cacheKey = `opimg:v1:${fbMode}:${crypto.createHash('sha1').update(`${parsed.toString()}|${payload.r || ''}`).digest('hex').slice(0, 18)}`;
+    const cached = cacheGet<{ buf: Buffer; ct: string }>(cacheKey);
+    if (cached.hit && cached.data) {
+      res.setHeader('Content-Type', cached.data.ct);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('X-Cache', 'HIT');
+      res.send(cached.data.buf);
+      return;
+    }
+
+    const tryRelay = async (mode: 'wsrv' | 'wp' | 'ddg'): Promise<{ buf: Buffer; ct: string } | null> => {
+      const targetStr = parsed.toString();
+      const withoutProto = targetStr.replace(/^https?:\/\//i, '');
+      const relayUrl =
+        mode === 'wsrv'
+          ? `https://wsrv.nl/?url=${encodeURIComponent(targetStr)}&output=jpg&n=-1`
+          : mode === 'wp'
+            ? `https://i0.wp.com/${withoutProto}`
+            : `https://external-content.duckduckgo.com/iu/?u=${encodeURIComponent(targetStr)}`;
+      try {
+        const r = await proxiedFetch(relayUrl, {
+          headers: {
+            'User-Agent': PRIVACY_USER_AGENTS[0],
+            Accept: 'image/webp,image/jpeg,image/png,image/gif,*/*;q=0.7',
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!r.ok) return null;
+        const rawCt = (r.headers.get('content-type') || '').toLowerCase();
+        const buf = Buffer.from(await r.arrayBuffer());
+        const ct = rawCt.startsWith('image/') && !rawCt.includes('avif') ? rawCt : sniffImageMime(buf, rawCt.startsWith('image/') ? rawCt : '');
+        if (ct.startsWith('image/') && buf.length >= 128) return { buf, ct };
+      } catch {
+        // ignore relay miss
+      }
+      return null;
+    };
+
+    const inferredReferer = payload.r
+      ? payload.r
+      : parsed.hostname.includes('momon-ga')
+        ? 'https://momon-ga.la/'
+        : parsed.hostname.includes('ddd-smart')
+          ? 'https://ddd-smart.net/'
+          : parsed.hostname.includes('rawkuma')
+            ? 'https://rawkuma.net/'
+            : parsed.hostname.includes('pximg')
+              ? 'https://www.pixiv.net/'
+              : parsed.hostname.includes('phncdn')
+                ? 'https://jp.pornhub.com/'
+                : parsed.hostname.includes('twimg')
+                  ? 'https://x.com/'
+                  : parsed.origin + '/';
+
+    try {
+      if (fbMode !== 'origin') {
+        const relayHit = await tryRelay(fbMode);
+        if (relayHit) {
+          cacheSet(cacheKey, relayHit, 1_800_000, `opimg-${fbMode}`);
+          res.setHeader('Content-Type', relayHit.ct);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.send(relayHit.buf);
+          return;
+        }
+      }
+
+      for (const ua of [PRIVACY_USER_AGENTS[0], PRIVACY_USER_AGENTS[2]]) {
+        const upstream = await proxiedFetch(parsed.toString(), {
+          headers: {
+            'User-Agent': ua,
+            Referer: inferredReferer,
+            Accept: 'image/webp,image/jpeg,image/png,image/gif,*/*;q=0.7',
+          },
+          signal: AbortSignal.timeout(10_000),
+        }).catch(() => null);
+        if (!upstream || !upstream.ok) continue;
+        const rawCt = (upstream.headers.get('content-type') || '').toLowerCase();
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        const ct = rawCt.startsWith('image/') ? rawCt : sniffImageMime(buf, '');
+        if (ct.startsWith('image/') && buf.length >= 128) {
+          // If upstream still returned AVIF, convert via wsrv to JPEG for Safari/iPad compatibility
+          if (ct.includes('avif')) {
+            const converted = await tryRelay('wsrv');
+            if (converted && !converted.ct.includes('avif')) {
+              cacheSet(cacheKey, converted, 1_800_000, 'opimg-avif-jpg');
+              res.setHeader('Content-Type', converted.ct);
+              res.setHeader('Cache-Control', 'public, max-age=86400');
+              res.setHeader('Access-Control-Allow-Origin', '*');
+              res.send(converted.buf);
+              return;
+            }
+          }
+          cacheSet(cacheKey, { buf, ct }, 1_800_000, 'opimg-origin');
+          res.setHeader('Content-Type', ct);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.send(buf);
+          return;
+        }
+      }
+
+      // Server-side relay fallback if origin blocked direct fetch
+      for (const mode of ['wsrv', 'wp'] as const) {
+        const hit = await tryRelay(mode);
+        if (hit) {
+          cacheSet(cacheKey, hit, 1_800_000, `opimg-fb-${mode}`);
+          res.setHeader('Content-Type', hit.ct);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.send(hit.buf);
+          return;
+        }
+      }
+      res.status(404).end();
+    } catch {
+      res.status(502).end();
+    }
+  });
+
+  // Opaque HLS / media proxy (/api/p/:tok) — rewrites nested playlist URLs to /api/p/:tok
+  app.options('/api/p/:tok', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Accept, Origin, Content-Type');
+    res.status(204).end();
+  });
+
+  app.get('/api/p/:tok', async (req, res) => {
+    const payload = decodeProxyToken(String(req.params.tok || ''));
+    if (!payload) {
+      res.status(400).json({ error: 'Invalid media token' });
+      return;
+    }
+    let targetUrl: URL;
+    try {
+      targetUrl = await assertSafeExternalUrl(payload.u);
+    } catch {
+      res.status(403).json({ error: 'Blocked upstream host' });
+      return;
+    }
+
+    let safeRef = '';
+    if (payload.r) {
+      try {
+        safeRef = (await assertSafeExternalUrl(payload.r)).toString();
+      } catch {
+        safeRef = '';
+      }
+    }
+
+    const cookieSession = payload.c ? hlsCookieSessions.get(payload.c) : undefined;
+    const validCookieKey = cookieSession && cookieSession.expiresAt > Date.now() ? payload.c : undefined;
+    const buildOpaqueLink = (absUrl: string): string => makeOpaqueMediaUrl(absUrl, safeRef || undefined, validCookieKey);
+    const shouldAttachCookie = (host: string, suffix: string): boolean => {
+      const h = host.toLowerCase();
+      const s = suffix.toLowerCase();
+      if (h.endsWith(s)) return true;
+      if (s === 'nicovideo.jp' && /(?:domand|dmc\.nico|nimg\.jp)/i.test(h)) return true;
+      return false;
+    };
+
+    try {
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent': PRIVACY_USER_AGENTS[0],
+        Accept: '*/*',
+      };
+      if (safeRef) {
+        upstreamHeaders['Referer'] = safeRef;
+        try {
+          upstreamHeaders['Origin'] = new URL(safeRef).origin;
+        } catch {
+          // ignore
+        }
+      }
+      if (
+        cookieSession &&
+        cookieSession.expiresAt > Date.now() &&
+        shouldAttachCookie(targetUrl.hostname, cookieSession.allowedHostSuffix)
+      ) {
+        upstreamHeaders['Cookie'] = cookieSession.cookie;
+      }
+      if (typeof req.headers.range === 'string') {
+        upstreamHeaders['Range'] = req.headers.range;
+      }
+
+      let upstream: Response | null = null;
+      let lastFetchErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const r = await proxiedFetch(targetUrl.toString(), {
+            headers: upstreamHeaders,
+            signal: AbortSignal.timeout(15000),
+          });
+          upstream = r;
+          if (r.ok || (r.status < 500 && r.status !== 429)) break;
+        } catch (err) {
+          lastFetchErr = err;
+        }
+      }
+      if (!upstream) {
+        throw lastFetchErr instanceof Error ? lastFetchErr : new Error('Upstream fetch failed');
+      }
+      if (!upstream.ok) {
+        res.status(upstream.status).end();
+        return;
+      }
+      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+      const looksLikeM3u8 =
+        ct.includes('mpegurl') ||
+        targetUrl.pathname.toLowerCase().includes('.m3u8');
+
+      if (looksLikeM3u8) {
+        const text = await upstream.text();
+        const rewritten = text
+          .split('\n')
+          .map((line) => {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith('#')) {
+              return line.replace(/URI=(["'])([^"']+)\1/g, (_m, q, uri) => {
+                try {
+                  const abs = new URL(uri, targetUrl).toString();
+                  return `URI=${q}${buildOpaqueLink(abs)}${q}`;
+                } catch {
+                  return _m;
+                }
+              });
+            }
+            try {
+              const abs = new URL(trimmed, targetUrl).toString();
+              return buildOpaqueLink(abs);
+            } catch {
+              return line;
+            }
+          })
+          .join('\n');
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.send(rewritten);
+        return;
+      }
+
+      res.status(upstream.status);
+      if (ct) res.setHeader('Content-Type', ct);
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+      const cl = upstream.headers.get('content-length');
+      const cr = upstream.headers.get('content-range');
+      if (cl) res.setHeader('Content-Length', cl);
+      if (cr) res.setHeader('Content-Range', cr);
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      const reader = upstream.body.getReader();
+      res.on('close', () => {
+        if (!res.writableEnded) reader.cancel().catch(() => {});
+      });
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!res.writableEnded) res.write(Buffer.from(value));
+      }
+      res.end();
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Media proxy error' });
+      }
+    }
+  });
+
   app.get('/api/v1/stream/hls-proxy', async (req, res) => {
     const rawTarget = String(req.query.url || '').trim();
     const customRef = String(req.query.ref || '').trim();
@@ -6760,7 +7110,8 @@ async function startServer(): Promise<void> {
       if (
         cookieSession &&
         cookieSession.expiresAt > Date.now() &&
-        targetUrl.hostname.toLowerCase().endsWith(cookieSession.allowedHostSuffix)
+        (targetUrl.hostname.toLowerCase().endsWith(cookieSession.allowedHostSuffix) ||
+          (cookieSession.allowedHostSuffix === 'nicovideo.jp' && /(?:domand|dmc\.nico|nimg\.jp)/i.test(targetUrl.hostname)))
       ) {
         upstreamHeaders['Cookie'] = cookieSession.cookie;
       }
@@ -7078,10 +7429,10 @@ async function startServer(): Promise<void> {
       }
     }
     remoteHlsTargets.set(hash, { url: clean, referer, expiresAt: now + 7_200_000 });
-    return `/api/v1/stream/remote-hls/${hash}/index.m3u8`;
+    return `/api/h/${hash}/index.m3u8`;
   }
 
-  app.get('/api/v1/stream/remote-hls/:hash/:file', async (req, res) => {
+  async function handleRemoteHlsRequest(req: express.Request, res: express.Response, urlPrefix: string): Promise<void> {
     const hash = String(req.params.hash || '').replace(/[^a-f0-9]/gi, '');
     const file = String(req.params.file || '');
     if (!hash || !/^(index\.m3u8|seg_\d{4}\.ts)$/.test(file)) {
@@ -7155,7 +7506,7 @@ async function startServer(): Promise<void> {
         .split('\n')
         .map((line) =>
           line.trim().endsWith('.ts')
-            ? `/api/v1/stream/remote-hls/${encodeURIComponent(hash)}/${line.trim()}`
+            ? `${urlPrefix}/${encodeURIComponent(hash)}/${line.trim()}`
             : line,
         )
         .join('\n');
@@ -7173,6 +7524,13 @@ async function startServer(): Promise<void> {
     res.setHeader('Content-Type', 'video/mp2t');
     res.setHeader('Access-Control-Allow-Origin', '*');
     fs.createReadStream(targetFile).pipe(res);
+  }
+
+  app.get('/api/h/:hash/:file', (req, res) => {
+    void handleRemoteHlsRequest(req, res, '/api/h');
+  });
+  app.get('/api/v1/stream/remote-hls/:hash/:file', (req, res) => {
+    void handleRemoteHlsRequest(req, res, '/api/v1/stream/remote-hls');
   });
 
   // 12d. GET /api/v1/download/:id (Video & Audio File Download: MP4 Mux / Progressive MP4 / Audio)
@@ -10159,10 +10517,10 @@ async function startServer(): Promise<void> {
   // -------------------------------------------------------------------------
   function proxyPixivImgUrl(rawUrl?: string): string {
     if (!rawUrl || typeof rawUrl !== 'string') return '';
-    if (rawUrl.startsWith('/api/pixiv/image-proxy') || rawUrl.startsWith('data:')) return rawUrl;
+    if (rawUrl.startsWith('/api/m/') || rawUrl.startsWith('/api/pixiv/image-proxy') || rawUrl.startsWith('data:')) return rawUrl;
     const normalized = rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl;
     if (!/^https?:\/\//i.test(normalized)) return '';
-    return `/api/pixiv/image-proxy?url=${encodeURIComponent(normalized)}`;
+    return makeOpaqueImageUrl(normalized, 'https://www.pixiv.net/');
   }
 
   function buildPixivHeaders(): Record<string, string> {
@@ -11541,6 +11899,209 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/pixiv/user/:userId', async (req, res) => {
+    const rawUserId = String(req.params.userId || '').trim();
+    const authorNameHint = String(req.query.name || '').trim();
+    const page = Math.max(1, Number(req.query.page || 1) || 1);
+    const perPage = 24;
+    if (!rawUserId && !authorNameHint) {
+      res.status(400).json({ ok: false, error: '作者IDが必要です' });
+      return;
+    }
+
+    const cacheKey = `pixiv:user:v1:${rawUserId}:${authorNameHint.toLowerCase()}:${page}`;
+    const cached = cacheGet<PixivUserProfileResponse>(cacheKey);
+    if (cached.hit && !cached.stale && cached.data) {
+      res.setHeader('X-Cache', 'HIT');
+      res.json(cached.data);
+      return;
+    }
+
+    try {
+      const numericId = /^\d+$/.test(rawUserId) ? rawUserId : '';
+      let userName = authorNameHint || (numericId ? `User ${numericId}` : rawUserId);
+      let avatarUrl: string | undefined;
+      let bio = '';
+      let totalWorks = 0;
+      let sourceKind = 'pixiv';
+      let items: PixivIllustItem[] = [];
+
+      if (numericId) {
+        const [profileRes, allRes] = await Promise.all([
+          proxiedFetch(`https://www.pixiv.net/ajax/user/${encodeURIComponent(numericId)}?full=1&lang=ja`, {
+            headers: buildPixivHeaders(),
+            signal: AbortSignal.timeout(6000),
+          }).catch(() => null),
+          proxiedFetch(`https://www.pixiv.net/ajax/user/${encodeURIComponent(numericId)}/profile/all?lang=ja`, {
+            headers: buildPixivHeaders(),
+            signal: AbortSignal.timeout(6000),
+          }).catch(() => null),
+        ]);
+
+        if (profileRes && profileRes.ok) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const pj = (await profileRes.json()) as any;
+          const b = pj?.body;
+          if (b) {
+            userName = decodeHtmlEntitiesDeep(String(b.name || userName));
+            avatarUrl = b.imageBig || b.image ? proxyPixivImgUrl(String(b.imageBig || b.image)) : undefined;
+            bio = decodeHtmlEntitiesDeep(String(b.comment || '').replace(/<[^>]+>/g, '').trim()).slice(0, 400);
+          }
+        }
+
+        if (allRes && allRes.ok) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const aj = (await allRes.json()) as any;
+          const illustKeys = Object.keys(aj?.body?.illusts || {}).sort((a, b) => Number(b) - Number(a));
+          totalWorks = illustKeys.length;
+          const sliceIds = illustKeys.slice((page - 1) * perPage, page * perPage);
+          if (sliceIds.length > 0) {
+            const qs = sliceIds.map((id) => `ids[]=${encodeURIComponent(id)}`).join('&');
+            const worksRes = await proxiedFetch(
+              `https://www.pixiv.net/ajax/user/${encodeURIComponent(numericId)}/profile/illusts?${qs}&work_category=illustManga&is_first_page=${page === 1 ? 1 : 0}&lang=ja`,
+              { headers: buildPixivHeaders(), signal: AbortSignal.timeout(7000) },
+            ).catch(() => null);
+            if (worksRes && worksRes.ok) {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              const wj = (await worksRes.json()) as any;
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              const worksObj = (wj?.body?.works || {}) as Record<string, any>;
+              for (const id of sliceIds) {
+                const w = worksObj[id];
+                if (!w) continue;
+                const rawUrl = String(w.url || w?.urls?.small || '');
+                if (!rawUrl || /limit_r18|limit_unknown/i.test(rawUrl)) continue;
+                const xr = Number(w.xRestrict || 0);
+                items.push({
+                  id: String(w.id || id),
+                  title: decodeHtmlEntitiesDeep(String(w.title || '無題')),
+                  userId: numericId,
+                  userName,
+                  profileImageUrl: avatarUrl,
+                  thumbUrl: proxyPixivImgUrl(rawUrl),
+                  regularUrl: proxyPixivImgUrl(rawUrl),
+                  width: Number(w.width || 600),
+                  height: Number(w.height || 600),
+                  pageCount: Number(w.pageCount || 1),
+                  isR18: xr > 0,
+                  xRestrict: xr,
+                  tags: Array.isArray(w.tags) ? w.tags.map((t: unknown) => decodeHtmlEntitiesDeep(String(t))).slice(0, 10) : [],
+                  createDate: w.createDate ? formatCleanDateLabel(String(w.createDate)) : undefined,
+                  sourceKind: 'pixiv',
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // Fallback: Danbooru artist tag / creator search when Pixiv ID is restricted or non-numeric
+      if (items.length === 0) {
+        const cleanArtist = (authorNameHint || rawUserId).trim().replace(/\s+/g, '_').toLowerCase();
+        if (cleanArtist && cleanArtist !== 'yandere' && cleanArtist !== 'creator' && cleanArtist !== 'クリエイター') {
+          sourceKind = 'danbooru-pixiv';
+          const dbRes = await proxiedFetch(
+            `https://danbooru.donmai.us/posts.json?tags=${encodeURIComponent(cleanArtist)}&page=${page}&limit=${perPage}`,
+            { headers: { 'User-Agent': 'SushiTubeViewer/1.0' }, signal: AbortSignal.timeout(6000) },
+          ).catch(() => null);
+          if (dbRes && dbRes.ok) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const arr = (await dbRes.json()) as any[];
+            if (Array.isArray(arr)) {
+              for (const p of arr) {
+                const prev = String(p?.preview_file_url || '');
+                const large = String(p?.large_file_url || p?.file_url || '');
+                if (!isRenderableImageUrl(prev || large)) continue;
+                const xr = p?.rating === 'e' || p?.rating === 'q' ? 1 : 0;
+                const charTags = String(p?.tag_string_character || '').split(/\s+/).filter(Boolean);
+                const copyTags = String(p?.tag_string_copyright || '').split(/\s+/).filter(Boolean);
+                const subj = [...charTags.slice(0, 1), ...copyTags.slice(0, 1)][0] || `イラスト #${p.id}`;
+                items.push({
+                  id: `db_${p.id}`,
+                  title: decodeHtmlEntitiesDeep(String(subj).replace(/_/g, ' ')),
+                  userId: String(p?.uploader_id || rawUserId),
+                  userName,
+                  thumbUrl: proxyPixivImgUrl(prev || large),
+                  regularUrl: proxyPixivImgUrl(large || prev),
+                  originalUrl: proxyPixivImgUrl(String(p?.file_url || large || prev)),
+                  width: Number(p?.image_width || 800),
+                  height: Number(p?.image_height || 1000),
+                  pageCount: 1,
+                  isR18: xr > 0,
+                  xRestrict: xr,
+                  tags: [...charTags.slice(0, 2), ...copyTags.slice(0, 2)],
+                  bookmarkCount: Number(p?.fav_count || 0),
+                  sourceKind: 'danbooru-pixiv',
+                });
+              }
+            }
+          }
+        }
+        if (items.length === 0 && cleanArtist) {
+          sourceKind = 'yandere-r18';
+          const yUrl = numericId && rawUserId
+            ? `https://yande.re/post.json?tags=user:${encodeURIComponent(authorNameHint || rawUserId)}+${encodeURIComponent(R18_SAFETY_NEGATIVES)}&page=${page}&limit=${perPage}`
+            : `https://yande.re/post.json?tags=${encodeURIComponent(cleanArtist)}+${encodeURIComponent(R18_SAFETY_NEGATIVES)}&page=${page}&limit=${perPage}`;
+          const yr = await proxiedFetch(yUrl, {
+            headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Accept: 'application/json' },
+            signal: AbortSignal.timeout(6000),
+          }).catch(() => null);
+          if (yr && yr.ok) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const arr = (await yr.json()) as any[];
+            if (Array.isArray(arr)) {
+              for (const p of arr) {
+                const prev = String(p?.preview_url || '');
+                const sample = String(p?.sample_url || p?.jpeg_url || p?.file_url || '');
+                if (!isRenderableImageUrl(prev || sample)) continue;
+                const allTags = String(p?.tags || '').split(/\s+/).filter(Boolean);
+                const subjectTags = pickMeaningfulYandereSubjectTags(allTags);
+                items.push({
+                  id: `yr_${p.id}`,
+                  title: decodeHtmlEntitiesDeep(String(subjectTags[0] || `イラスト #${p.id}`).replace(/_/g, ' ')),
+                  userId: String(p?.creator_id || rawUserId),
+                  userName: decodeHtmlEntitiesDeep(String(p?.author || userName).replace(/_/g, ' ')),
+                  thumbUrl: proxyPixivImgUrl(prev || sample),
+                  regularUrl: proxyPixivImgUrl(sample || prev),
+                  originalUrl: proxyPixivImgUrl(String(p?.file_url || sample || prev)),
+                  width: Number(p?.width || 800),
+                  height: Number(p?.height || 1000),
+                  pageCount: 1,
+                  isR18: p?.rating === 'e' || p?.rating === 'q',
+                  xRestrict: p?.rating === 'e' || p?.rating === 'q' ? 1 : 0,
+                  tags: subjectTags.slice(0, 8),
+                  bookmarkCount: Number(p?.score || 0),
+                  sourceKind: 'yandere-r18',
+                });
+              }
+            }
+          }
+        }
+        if (totalWorks === 0) totalWorks = items.length;
+      }
+
+      const localizedItems = await localizePixivItemsToJapanese(items);
+      const outPayload: PixivUserProfileResponse = {
+        ok: true,
+        user: {
+          id: rawUserId,
+          name: userName,
+          avatarUrl: avatarUrl || localizedItems[0]?.profileImageUrl || localizedItems[0]?.thumbUrl,
+          bio,
+          totalWorks: totalWorks || localizedItems.length,
+          sourceKind,
+        },
+        page,
+        items: localizedItems,
+      };
+      if (localizedItems.length > 0) cacheSet(cacheKey, outPayload, 180_000, 'pixiv-user');
+      res.setHeader('X-Cache', 'MISS');
+      res.json(outPayload);
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : '作者ページの読み込みに失敗しました' });
+    }
+  });
+
   // -------------------------------------------------------------------------
   // 21. Ad-Free High-Speed Manga Reader API (Momonga / DoujinSmart / 漫画Raw + Rankings)
   // -------------------------------------------------------------------------
@@ -11902,8 +12463,7 @@ async function startServer(): Promise<void> {
   function proxyMangaImgUrl(rawUrl: string, referer?: string): string {
     const normalized = normalizeMangaHttpUrl(rawUrl);
     if (!normalized || !/^https?:\/\//i.test(normalized)) return '';
-    const refParam = referer ? `&ref=${encodeURIComponent(referer)}` : '';
-    return `/api/manga/image-proxy?url=${encodeURIComponent(normalized)}${refParam}`;
+    return makeOpaqueImageUrl(normalized, referer);
   }
 
   function parseMomongaListHtml(html: string): MangaItem[] {
@@ -12729,6 +13289,37 @@ async function startServer(): Promise<void> {
         res.status(404).json({ error: '漫画ページが見つかりませんでした' });
         return;
       }
+
+      // Populate related manga items shown after finishing reading
+      let relatedItems: MangaItem[] = [];
+      try {
+        const keyword =
+          (detail.parody && detail.parody.trim()) ||
+          detail.tags.find((t) => t && t !== '漫画Raw' && t.length >= 2) ||
+          '';
+        const fetcher =
+          inferredSource === 'momonga'
+            ? fetchMomongaList
+            : inferredSource === 'doujinsmart'
+              ? fetchDoujinSmartList
+              : fetchRawMangaList;
+        const [byTag, latestPool] = await Promise.all([
+          keyword ? fetcher(keyword, 1).catch(() => []) : Promise.resolve([]),
+          fetcher('', 1).catch(() => []),
+        ]);
+        const seenRel = new Set<string>([detail.id, detail.url]);
+        for (const cand of [...byTag, ...latestPool]) {
+          if (!cand || seenRel.has(cand.id) || seenRel.has(cand.url)) continue;
+          seenRel.add(cand.id);
+          seenRel.add(cand.url);
+          relatedItems.push(cand);
+          if (relatedItems.length >= 12) break;
+        }
+      } catch {
+        relatedItems = [];
+      }
+      detail.related = relatedItems;
+
       const out = { ok: true, detail };
       cacheSet(cacheKey, out, 300_000, `manga-${inferredSource}`);
       res.setHeader('X-Cache', 'MISS');
@@ -13088,16 +13679,28 @@ async function startServer(): Promise<void> {
     const modeSuffix = mode === 'clean' ? '&mode=clean' : '&mode=interactive';
 
     cleaned = cleaned
+      .replace(/<base\b[^>]*>/gi, '')
+      .replace(/(<(?:a|area|form)\b[^>]*?)\s+target\s*=\s*(?:"(?:_blank|_top|_parent)"|'(?:_blank|_top|_parent)'|(?:_blank|_top|_parent))/gi, '$1 target="_self"')
       .replace(/(<(?:a|area)\b[^>]*\bhref\s*=\s*)(["'])([^"']+)\2/gi, (full, pre, q, hrefVal) => {
         const abs = resolveAbs(hrefVal);
         if (!abs) return full;
         return `${pre}${q}/api/proxy/render?srv=${serverNum}${modeSuffix}&url=${encodeURIComponent(abs)}${q}`;
       })
+      .replace(/(<(?:a|area)\b[^>]*\bhref\s*=\s*)([^\s"'=<>`]+)/gi, (full, pre, hrefVal) => {
+        if (hrefVal.startsWith('/api/proxy/') || hrefVal.startsWith('#') || hrefVal.startsWith('javascript:') || hrefVal.startsWith('mailto:')) {
+          return full;
+        }
+        const abs = resolveAbs(hrefVal);
+        if (!abs) return full;
+        return `${pre}"/api/proxy/render?srv=${serverNum}${modeSuffix}&url=${encodeURIComponent(abs)}"`;
+      })
       .replace(/<form\b([^>]*)>/gi, (_full, rawAttrs: string) => {
-        const actionMatch = rawAttrs.match(/\baction\s*=\s*(["'])([^"']*)\1/i);
-        const absAction = resolveAbs(actionMatch?.[2] || pageUrl) || pageUrl;
-        const cleanedAttrs = rawAttrs.replace(/\baction\s*=\s*(["'])[^"']*\1/gi, '');
-        return `<form${cleanedAttrs} action="/api/proxy/submit"><input type="hidden" name="__proxy_target" value="${escapeHtml(absAction)}"><input type="hidden" name="__proxy_srv" value="${serverNum}"><input type="hidden" name="__proxy_mode" value="${mode}">`;
+        const actionMatch = rawAttrs.match(/\baction\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+        const absAction = resolveAbs(actionMatch?.[1] || actionMatch?.[2] || actionMatch?.[3] || pageUrl) || pageUrl;
+        const cleanedAttrs = rawAttrs
+          .replace(/\baction\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+          .replace(/\btarget\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+        return `<form${cleanedAttrs} target="_self" action="/api/proxy/submit"><input type="hidden" name="__proxy_target" value="${escapeHtml(absAction)}"><input type="hidden" name="__proxy_srv" value="${serverNum}"><input type="hidden" name="__proxy_mode" value="${mode}">`;
       })
       .replace(/<(video|audio|source)\b([^>]*)>/gi, (_full, tag: string, attrs: string) => {
         let nextAttrs = attrs;
@@ -13211,6 +13814,94 @@ async function startServer(): Promise<void> {
       }
     }
 
+    const navBridgeScript = `<script data-sushi-nav="1">(function(){
+  var BASE=${JSON.stringify(pageUrl)},SRV=${serverNum},MODE=${JSON.stringify(mode)};
+  function toAbs(raw){
+    try{
+      if(!raw||typeof raw!=='string')return null;
+      var t=raw.trim();
+      if(!t||t[0]==='#'||/^javascript:/i.test(t)||/^mailto:/i.test(t)||/^tel:/i.test(t))return null;
+      if(t.indexOf('/api/proxy/render')===0){
+        var u=new URL(t,window.location.origin);
+        var orig=u.searchParams.get('url');
+        return orig&&/^https?:\\/\\//i.test(orig)?orig:null;
+      }
+      var abs=new URL(t,BASE);
+      return (abs.protocol==='http:'||abs.protocol==='https:')?abs.href:null;
+    }catch(e){return null;}
+  }
+  function notifyNav(absUrl){
+    var target='/api/proxy/render?srv='+SRV+'&mode='+MODE+'&url='+encodeURIComponent(absUrl);
+    try{
+      if(window.parent&&window.parent!==window){
+        window.parent.postMessage({type:'SUSHI_PROXY_NAV',url:absUrl},'*');
+        return;
+      }
+    }catch(e){}
+    window.location.href=target;
+  }
+  try{
+    if(window.parent&&window.parent!==window&&document.title){
+      window.parent.postMessage({type:'SUSHI_PROXY_TITLE',title:document.title},'*');
+    }
+    document.addEventListener('DOMContentLoaded',function(){
+      if(window.parent&&window.parent!==window&&document.title){
+        window.parent.postMessage({type:'SUSHI_PROXY_TITLE',title:document.title},'*');
+      }
+    });
+  }catch(e){}
+  document.addEventListener('click',function(ev){
+    try{
+      if(ev.defaultPrevented)return;
+      var el=ev.target;
+      while(el&&el.tagName!=='A'&&el.tagName!=='AREA')el=el.parentElement;
+      if(!el)return;
+      var raw=el.getAttribute('href')||'';
+      if(!raw||raw[0]==='#'||/^javascript:/i.test(raw))return;
+      var abs=toAbs(raw);
+      if(!abs)return;
+      ev.preventDefault();
+      notifyNav(abs);
+    }catch(e){}
+  },true);
+  document.addEventListener('submit',function(ev){
+    try{
+      var form=ev.target;
+      if(!form||form.tagName!=='FORM')return;
+      var targetInput=form.querySelector('input[name="__proxy_target"]');
+      var actionRaw=(targetInput&&targetInput.value)||form.getAttribute('action')||BASE;
+      var absAction=toAbs(actionRaw);
+      if(!absAction)return;
+      var method=(form.getAttribute('method')||'GET').toUpperCase();
+      if(method==='GET'){
+        var fd=new FormData(form);
+        var u=new URL(absAction);
+        fd.forEach(function(val,key){
+          if(key.indexOf('__proxy_')===0)return;
+          u.searchParams.set(key,String(val));
+        });
+        ev.preventDefault();
+        notifyNav(u.href);
+      }
+    }catch(e){}
+  },true);
+  try{
+    var aDesc=Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype,'href');
+    if(aDesc&&aDesc.set){
+      Object.defineProperty(HTMLAnchorElement.prototype,'href',{
+        get:function(){return aDesc.get.call(this);},
+        set:function(v){
+          if(typeof v==='string'&&v.indexOf('/api/proxy/')!==0){
+            var abs=toAbs(v);
+            if(abs){return aDesc.set.call(this,'/api/proxy/render?srv='+SRV+'&mode='+MODE+'&url='+encodeURIComponent(abs));}
+          }
+          return aDesc.set.call(this,v);
+        }
+      });
+    }
+  }catch(e){}
+})();</script>`;
+
     const uvRuntimeHook = mode === 'interactive'
       ? `<script data-sushi-uv="1">(function(){
   var BASE=${JSON.stringify(pageUrl)},SRV=${serverNum};
@@ -13275,6 +13966,7 @@ async function startServer(): Promise<void> {
           var h=el.getAttribute&&el.getAttribute('href');
           if(h&&h.indexOf('/api/proxy/')!==0&&el.tagName==='A'){
             el.setAttribute('href',rw(h,false,true));
+            el.setAttribute('target','_self');
           }
         }
       }
@@ -13286,9 +13978,9 @@ async function startServer(): Promise<void> {
 
     const adHideCss = `<style data-sushitube-adblock="1">[class*="adsbox"],[id*="google_ads"],ins.adsbygoogle,.ad-banner,.advertisement{display:none!important;}img,video{max-width:100%;height:auto;}</style>`;
     if (/<head[^>]*>/i.test(cleaned)) {
-      cleaned = cleaned.replace(/<head[^>]*>/i, (m) => `${m}${uvRuntimeHook}${adHideCss}`);
+      cleaned = cleaned.replace(/<head[^>]*>/i, (m) => `${m}${navBridgeScript}${uvRuntimeHook}${adHideCss}`);
     } else {
-      cleaned = `${uvRuntimeHook}${adHideCss}${cleaned}`;
+      cleaned = `${navBridgeScript}${uvRuntimeHook}${adHideCss}${cleaned}`;
     }
 
     return {
@@ -13661,7 +14353,10 @@ async function startServer(): Promise<void> {
         res.status(response.status).end();
         return;
       }
-      const ct = (response.headers.get('content-type') || 'application/octet-stream').toLowerCase();
+      let ct = (response.headers.get('content-type') || 'application/octet-stream').toLowerCase();
+      if (/\.wasm(?:\?|$)/i.test(finalUrl) && (ct.includes('octet-stream') || !ct.includes('wasm'))) {
+        ct = 'application/wasm';
+      }
       if (ct.includes('html') && !allowJs) {
         res.status(403).end();
         return;
@@ -13671,7 +14366,7 @@ async function startServer(): Promise<void> {
         return;
       }
       let buf = Buffer.from(await response.arrayBuffer());
-      if (buf.length > 25_000_000) {
+      if (buf.length > 80_000_000) {
         res.status(413).end();
         return;
       }
@@ -13697,13 +14392,16 @@ async function startServer(): Promise<void> {
       } else if (allowJs && (ct.includes('javascript') || ct.includes('ecmascript'))) {
         const jsSafe = buf
           .toString('utf8')
-          .replace(/window\.top|top\.location/g, 'window.self');
+          .replace(/\bwindow\.top\b|\btop\.location\b/g, 'window.self');
         buf = Buffer.from(jsSafe, 'utf8');
       }
-      cacheSet(cacheKey, { buf, ct }, 600_000, 'proxy-asset');
+      if (buf.length <= 25_000_000) {
+        cacheSet(cacheKey, { buf, ct }, 600_000, 'proxy-asset');
+      }
       res.setHeader('Content-Type', ct);
       res.setHeader('Cache-Control', 'public, max-age=3600');
       res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.send(buf);
     } catch {
       res.status(502).end();
@@ -13759,7 +14457,7 @@ async function startServer(): Promise<void> {
       'Content-Security-Policy',
       mode === 'clean'
         ? "default-src 'self' data: blob:; script-src 'none'; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob: https://wsrv.nl https://i0.wp.com; media-src 'self' data: blob:; object-src 'none'; base-uri 'none';"
-        : "default-src 'self' data: blob: *; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline' data: *; img-src 'self' data: blob: *; media-src 'self' data: blob: *; connect-src 'self' data: blob: *; font-src 'self' data: *; frame-src 'self' data: blob:; object-src 'none'; base-uri 'none';",
+        : "default-src 'self' data: blob: *; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' data: blob: *; worker-src 'self' data: blob:; child-src 'self' data: blob:; style-src 'self' 'unsafe-inline' data: *; img-src 'self' data: blob: *; media-src 'self' data: blob: *; connect-src 'self' data: blob: *; font-src 'self' data: *; frame-src 'self' data: blob:; object-src 'none'; base-uri 'none';",
     );
     res.send(html);
   }
@@ -14583,15 +15281,34 @@ async function startServer(): Promise<void> {
 
   const geminiModelCooldownUntil = new Map<string, number>();
 
-  function resolveThinkingLevelForModel(modelId: string, targetGeminiModel: string): ThinkingLevel {
-    const isGemini4 = targetGeminiModel.startsWith('gemini-4-');
-    if (modelId === 'yaju-api-ultra' || modelId === 'yaju-web-rag' || modelId === 'yaju-code-architect') {
-      return isGemini4 ? ThinkingLevel.XHIGH : ThinkingLevel.HIGH;
+  function resolveInteractionThinkingLevel(modelId: string): 'low' | 'medium' | 'high' {
+    if (modelId === 'yaju-api-turbo') return 'medium';
+    return 'high';
+  }
+
+  function extractInteractionReplyText(interaction: unknown): string {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const obj = interaction as any;
+    if (typeof obj?.output_text === 'string' && obj.output_text.trim()) {
+      return obj.output_text;
     }
-    if (modelId === 'yaju-api-turbo') {
-      return ThinkingLevel.MEDIUM;
+    if (Array.isArray(obj?.outputs)) {
+      const joined = obj.outputs
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        .map((o: any) => (typeof o?.text === 'string' ? o.text : typeof o?.content === 'string' ? o.content : ''))
+        .filter(Boolean)
+        .join('\n');
+      if (joined.trim()) return joined;
     }
-    return ThinkingLevel.HIGH;
+    if (Array.isArray(obj?.steps)) {
+      const lastText = [...obj.steps]
+        .reverse()
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        .map((s: any) => (typeof s?.text === 'string' ? s.text : typeof s?.output_text === 'string' ? s.output_text : ''))
+        .find(Boolean);
+      if (lastText) return lastText;
+    }
+    return '';
   }
 
   async function callPrimaryGeminiEngine(opts: {
@@ -14606,35 +15323,51 @@ async function startServer(): Promise<void> {
 
     const attachments = opts.attachments || [];
     const providerLabel = resolveYajuModelLabel(opts.modelId);
+    const hasImages = attachments.some((a) => a.kind === 'image' && a.dataBase64);
 
-    const contents = opts.messages.map((m, idx, arr) => {
-      const isLastUser = idx === arr.length - 1 && m.role === 'user';
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const parts: any[] = [{ text: m.content }];
-      if (isLastUser) {
-        for (const att of attachments) {
-          if (att.kind === 'image' && att.dataBase64) {
-            parts.push({
-              inlineData: {
-                mimeType: att.mimeType || 'image/png',
-                data: att.dataBase64.replace(/^data:[^;]+;base64,/, ''),
-              },
-            });
-          }
-        }
-      }
-      return {
-        role: m.role === 'assistant' ? ('model' as const) : ('user' as const),
-        parts,
-      };
-    });
+    // Format conversation context cleanly for Interactions API
+    const historyTurns = opts.messages.slice(-10);
+    const transcriptLines = historyTurns.slice(0, -1).map((m) =>
+      `${m.role === 'assistant' ? 'アシスタント' : 'ユーザー'}: ${m.content}`,
+    );
+    const lastMessage = historyTurns[historyTurns.length - 1]?.content || '';
+    const promptWithHistory =
+      transcriptLines.length > 0
+        ? `【これまでの会話】\n${transcriptLines.join('\n\n')}\n\n【最新の質問】\n${lastMessage}`
+        : lastMessage;
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const interactionInput: any = hasImages
+      ? [
+          { type: 'text', text: promptWithHistory },
+          ...attachments
+            .filter((att) => att.kind === 'image' && att.dataBase64)
+            .map((att) => ({
+              type: 'image',
+              mime_type: att.mimeType || 'image/png',
+              data: att.dataBase64!.replace(/^data:[^;]+;base64,/, ''),
+            })),
+        ]
+      : promptWithHistory;
 
     const now = Date.now();
-    const candidateModels: { model: string; timeoutMs: number }[] = [
-      { model: 'gemini-4-hydrogen', timeoutMs: 3_500 },
-      { model: 'gemini-3.5-flash-lite', timeoutMs: 25_000 },
-      { model: 'gemini-3.5-flash', timeoutMs: 25_000 },
-    ];
+    const isDeepModel =
+      opts.modelId === 'yaju-api-ultra' ||
+      opts.modelId === 'yaju-web-rag' ||
+      opts.modelId === 'yaju-code-architect';
+    const candidateModels: { model: string; timeoutMs: number }[] = isDeepModel
+      ? [
+          { model: 'gemini-4-hydrogen', timeoutMs: 22_000 },
+          { model: 'gemini-helium', timeoutMs: 18_000 },
+          { model: 'gemini-3.5-flash-lite', timeoutMs: 20_000 },
+          { model: 'gemini-3.5-flash', timeoutMs: 22_000 },
+        ]
+      : [
+          { model: 'gemini-helium', timeoutMs: 18_000 },
+          { model: 'gemini-4-hydrogen', timeoutMs: 22_000 },
+          { model: 'gemini-3.5-flash-lite', timeoutMs: 20_000 },
+          { model: 'gemini-3.5-flash', timeoutMs: 22_000 },
+        ];
 
     for (const apiKey of keyList) {
       const ai = new GoogleGenAI({
@@ -14648,24 +15381,61 @@ async function startServer(): Promise<void> {
           continue;
         }
         try {
-          const thinkingLevel = resolveThinkingLevelForModel(opts.modelId, candidate.model);
-          const resp = await ai.models.generateContent({
+          const thinkingLevel = resolveInteractionThinkingLevel(opts.modelId);
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const interaction = await (ai as any).interactions.create({
             model: candidate.model,
-            contents,
-            config: {
-              systemInstruction: opts.systemPrompt,
-              thinkingConfig: { thinkingLevel },
-              abortSignal: AbortSignal.timeout(candidate.timeoutMs),
+            input: interactionInput,
+            system_instruction: opts.systemPrompt,
+            store: false,
+            generation_config: {
+              thinking_level: thinkingLevel,
             },
-          });
-          const text = cleanAiReplyText(String(resp.text || ''));
+          }, { signal: AbortSignal.timeout(candidate.timeoutMs) });
+          const text = cleanAiReplyText(extractInteractionReplyText(interaction));
           if (text) {
             geminiModelCooldownUntil.delete(candidate.model);
             return { reply: text, providerLabel };
           }
         } catch {
-          // Put throttled/unavailable model on short cooldown so subsequent turns stay fast
-          geminiModelCooldownUntil.set(candidate.model, Date.now() + 180_000);
+          try {
+            const contents = historyTurns.map((m, idx, arr) => {
+              const isLastUser = idx === arr.length - 1 && m.role === 'user';
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              const parts: any[] = [{ text: m.content }];
+              if (isLastUser) {
+                for (const att of attachments) {
+                  if (att.kind === 'image' && att.dataBase64) {
+                    parts.push({
+                      inlineData: {
+                        mimeType: att.mimeType || 'image/png',
+                        data: att.dataBase64.replace(/^data:[^;]+;base64,/, ''),
+                      },
+                    });
+                  }
+                }
+              }
+              return { role: m.role === 'assistant' ? ('model' as const) : ('user' as const), parts };
+            });
+            const thinkingEnum =
+              opts.modelId === 'yaju-api-turbo' ? ThinkingLevel.MEDIUM : ThinkingLevel.HIGH;
+            const resp = await ai.models.generateContent({
+              model: candidate.model,
+              contents,
+              config: {
+                systemInstruction: opts.systemPrompt,
+                thinkingConfig: { thinkingLevel: thinkingEnum },
+                abortSignal: AbortSignal.timeout(candidate.timeoutMs),
+              },
+            });
+            const text = cleanAiReplyText(String(resp.text || ''));
+            if (text) {
+              geminiModelCooldownUntil.delete(candidate.model);
+              return { reply: text, providerLabel };
+            }
+          } catch {
+            geminiModelCooldownUntil.set(candidate.model, Date.now() + 90_000);
+          }
         }
       }
     }
@@ -14808,30 +15578,66 @@ async function startServer(): Promise<void> {
       return { reply: text, providerLabel: yajuModelLabel };
     };
 
+    const classifyAiPromptIntent = (text: string): 'greeting' | 'casual' | 'coding' | 'comparison' | 'how_to' | 'deep_explain' => {
+      const clean = String(text || '').trim();
+      const lower = clean.toLowerCase();
+      if (
+        clean.length <= 28 &&
+        /^(?:やあ|よう|よお|おっす|こん|こんにちは|こんばんは|おはよう|おはようございます|おやすみ|おやすみなさい|はじめまして|よろしく|よろしくお願いします|ありがとう|ありがとうございます|サンキュー|バイバイ|またね|へい|ハロー|hi|hello|hey|yo|sup|good morning|good evening|thanks|thank you|bye|ok|okay|了解|わかった|なるほど|草|笑|ｗ+)[!！?？。、〜~\s]*$/i.test(
+          lower,
+        )
+      ) {
+        return 'greeting';
+      }
+      if (/(?:code|コード|typescript|javascript|python|react|html|css|sql|node|express|server|バグ|エラー|実装|関数|アルゴリズム|プログラム|api設計|スクリプト)/i.test(clean)) {
+        return 'coding';
+      }
+      if (/(?:比較|違い|どっち|どちら|メリット|デメリット|vs|長所|短所|おすすめ.*選)/i.test(clean)) {
+        return 'comparison';
+      }
+      if (/(?:やり方|方法|手順|作り方|始め方|治し方|直しかた|直し方|ステップ|どうすれば|教えて.*方法)/i.test(clean)) {
+        return 'how_to';
+      }
+      if (
+        clean.length <= 48 &&
+        !/(?:説明|解説|とは|仕組み|原理|歴史|原因|理由|分析|詳しく|まとめて|なぜ|どうして)/i.test(clean)
+      ) {
+        return 'casual';
+      }
+      return 'deep_explain';
+    };
+
     const callChAt = async () => {
       const nonSystem = messages.filter((m) => m.role !== 'system');
       const lastUserMsg = [...nonSystem].reverse().find((m) => m.role === 'user');
       const historyTurns = nonSystem.slice(0, -1).slice(-4);
       const ragSnippetMatch = sysPrompt.match(/以下は質問に関連度の高い情報のみ.*?:\n([\s\S]*)$/);
+      const intent = classifyAiPromptIntent(lastUserMsg?.content || '');
 
-      const isCodingQuery = /(?:code|コード|typescript|javascript|python|react|html|css|sql|node|express|server|バグ|エラー|実装|関数|サイト)/i.test(
-        lastUserMsg?.content || '',
-      );
-      const taskDirective = isCodingQuery
-        ? '質問に直接関係する点だけに絞り、見出し・箇条書き・仕組み図解(```diagram ...```)・完全コードブロックで読みやすく回答してください。長文羅列や出典URLは禁止です。'
-        : '質問に直接関係する内容だけを使い、最初に2行で結論を書き、短い箇条書き・比較表・図解ブロック(```diagram ...``` または ```chart ...```)で視覚的に分かりやすく回答してください。関係ない雑学や出典URLは書かないでください。';
+      const taskDirective =
+        intent === 'greeting'
+          ? '自然な日本語で1〜2文だけ気さくに挨拶を返してください。見出し・表・図解・グラフ・SVG・箇条書きは絶対に書かないでください。'
+          : intent === 'casual'
+            ? '友達に答えるように自然で簡潔な日本語で答えてください。無理に見出し・表・図解・グラフ・SVGを使わないでください。'
+            : intent === 'coding'
+              ? '簡潔な説明と実際に動くコードブロックで答えてください。必要な場合のみ短い図解を1つだけ添えても構いません。'
+              : intent === 'comparison'
+                ? '結論を1〜2行で書いたあと、分かりやすいMarkdown比較表と要点だけ簡潔に示してください。図やSVGは無理に付けないでください。'
+                : intent === 'how_to'
+                  ? '実践的な番号付きステップとコツだけで分かりやすく答えてください。表やグラフは不要な限り使わないでください。'
+                  : '質問に直結する内容だけを、読みやすい見出しと短い箇条書きで答えてください。理解を助ける場合のみ図解(```diagram)かグラフ(```chart)を1つだけ添えてください。出典URLは書かないでください。';
 
       const promptParts: string[] = [
         `あなたは「寿司AI」です。${taskDirective}`,
       ];
-      if (historyTurns.length > 0) {
+      if (historyTurns.length > 0 && intent !== 'greeting') {
         const turnLines = historyTurns
           .map((t) => `${t.role === 'user' ? 'ユーザー' : '寿司AI'}: ${safeTruncateChars(t.content, 500)}`)
           .join('\n');
         promptParts.push(`会話履歴:\n${turnLines}`);
       }
-      if (ragSnippetMatch && ragSnippetMatch[1].trim()) {
-        promptParts.push(`関連データ:\n${safeTruncateChars(ragSnippetMatch[1], 3600)}`);
+      if (ragSnippetMatch && ragSnippetMatch[1].trim() && intent !== 'greeting' && intent !== 'casual') {
+        promptParts.push(`関連データ:\n${safeTruncateChars(ragSnippetMatch[1], 3000)}`);
       }
       promptParts.push(`質問:\n${safeTruncateChars(lastUserMsg?.content || 'こんにちは', 8000)}`);
 
@@ -14967,59 +15773,102 @@ async function startServer(): Promise<void> {
     }
 
     const t0 = performance.now();
+    const lastText = lastUser.content.trim();
+    const lowerLast = lastText.toLowerCase();
+    const intent: 'greeting' | 'casual' | 'coding' | 'comparison' | 'how_to' | 'deep_explain' =
+      lastText.length <= 28 &&
+      /^(?:やあ|よう|よお|おっす|こん|こんにちは|こんばんは|おはよう|おはようございます|おやすみ|おやすみなさい|はじめまして|よろしく|よろしくお願いします|ありがとう|ありがとうございます|サンキュー|バイバイ|またね|へい|ハロー|hi|hello|hey|yo|sup|good morning|good evening|thanks|thank you|bye|ok|okay|了解|わかった|なるほど|草|笑|ｗ+)[!！?？。、〜~\s]*$/i.test(
+        lowerLast,
+      )
+        ? 'greeting'
+        : /(?:code|コード|typescript|javascript|python|react|html|css|sql|node|express|server|バグ|エラー|実装|関数|アルゴリズム|プログラム|api設計|スクリプト)/i.test(lastText)
+          ? 'coding'
+          : /(?:比較|違い|どっち|どちら|メリット|デメリット|vs|長所|短所|おすすめ.*選)/i.test(lastText)
+            ? 'comparison'
+            : /(?:やり方|方法|手順|作り方|始め方|治し方|直しかた|直し方|ステップ|どうすれば|教えて.*方法)/i.test(lastText)
+              ? 'how_to'
+              : lastText.length <= 48 && !/(?:説明|解説|とは|仕組み|原理|歴史|原因|理由|分析|詳しく|まとめて|なぜ|どうして)/i.test(lastText)
+                ? 'casual'
+                : 'deep_explain';
+
+    // Ultra-fast natural reply for simple greetings (no web search, no template tables/diagrams)
+    if (intent === 'greeting' && attachments.length === 0) {
+      let greetingReply = 'こんにちは！何か手伝うことがあれば気軽に聞いてください。';
+      if (/^(?:おはよう)/i.test(lastText)) greetingReply = 'おはようございます！今日はどんなことを調べたり作ったりしますか？';
+      else if (/^(?:こんばんは)/i.test(lastText)) greetingReply = 'こんばんは！気になることがあれば何でも聞いてください。';
+      else if (/^(?:おやすみ)/i.test(lastText)) greetingReply = 'おやすみなさい！またいつでも話しかけてください。';
+      else if (/^(?:やあ|よう|よお|おっす|hi|hey|yo|hello|ハロー)/i.test(lowerLast)) greetingReply = 'やあ！調子はどう？何か知りたいことや相談があれば気軽にどうぞ。';
+      else if (/^(?:ありがとう|サンキュー|thank)/i.test(lowerLast)) greetingReply = 'どういたしまして！他にも気になることがあればいつでも聞いてください。';
+      else if (/^(?:バイバイ|またね|bye)/i.test(lowerLast)) greetingReply = 'またね！いつでも話しかけてください。';
+      else if (/^(?:はじめまして|よろしく)/i.test(lastText)) greetingReply = 'こちらこそよろしく！質問や調べもの、コード作成など何でも気軽にどうぞ。';
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          modelId,
+          mode,
+          providerLabel: '寿司AI',
+          reply: greetingReply,
+          elapsedMs: Math.round(performance.now() - t0),
+        } satisfies AiChatResponse as unknown as Record<string, unknown>,
+      };
+    }
+
     try {
-      const hasPrimaryEngine = getServerGeminiKeys().length > 0;
       const deepMode = modelId === 'yaju-web-rag' || modelId === 'yaju-api-ultra';
-      const searchData = enableWebSearch
+      const shouldSearchWeb = enableWebSearch && intent !== 'casual' && intent !== 'coding';
+      const searchData = shouldSearchWeb
         ? await Promise.race([
             gatherWebContextForAi(lastUser.content, deepMode).catch(() => ({ contextText: '', sourcesScanned: 0, elapsedMs: 0 })),
             new Promise<{ contextText: string; sourcesScanned: number; elapsedMs: number }>((resolve) =>
-              setTimeout(() => resolve({ contextText: '', sourcesScanned: 0, elapsedMs: 0 }), 2200),
+              setTimeout(() => resolve({ contextText: '', sourcesScanned: 0, elapsedMs: 0 }), 2000),
             ),
           ])
         : { contextText: '', sourcesScanned: 0, elapsedMs: 0 };
 
       const attachmentText = buildAttachmentPromptText(attachments);
-      const isCodeFocused =
-        modelId === 'yaju-code-architect' ||
-        /(?:code|コード|typescript|javascript|python|react|html|css|sql|node|express|server|バグ|エラー|実装|関数|アルゴリズム|設計)/i.test(
-          lastUser.content,
-        );
 
-      const systemPrompt = [
-        'あなたは「寿司AI」です。深い論理推論力・正確な最新知識・圧倒的に見やすい構造化とビジュアル解説を兼ね備えた最先端AIアシスタントです。',
-        '',
-        '【絶対厳守ルール】',
-        '1. **Q&Aサイトの丸写し禁止**: 知恵袋・質問掲示板のような断片的なコピペや口語抜粋は絶対にせず、自分の頭で理解して体系的に再構成して答えること。',
-        '2. **質問に直結する内容だけを書く**: 無関係な雑学や前置きは削り、ユーザーの疑問を最短距離かつ本質的に解決する。',
-        '3. **抜群の読みやすさ（見出し・余白・表・要点強調）**:',
-        '   - 冒頭に必ず `## 結論` を置き、1〜2文で核心をスパッと示す。',
-        '   - 長い段落（4行以上の文字の壁）は禁止。短い見出し (`##` / `###`) と、`**キーワード**: 簡潔な説明` 形式の箇条書き・番号付きステップで視覚的に整理する。',
-        '   - 複数項目の比較・違い・選定基準・スペック整理には必ず Markdown 表 (`| 項目 | 特徴 | 向いている用途 |`) を使う。',
-        isCodeFocused
-          ? '4. **構成図＋完全コード**: システムの流れやモジュール構成を `diagram` で図解したうえで、省略なしの動くコードと実践ポイントを簡潔に示す。'
-          : '4. **図解・チャート・SVGイラストを積極活用**: 読んだ瞬間に頭に入るよう、話題に応じて以下のビジュアルブロックを自然に組み込む（JSONは厳密に正しく記述すること）。',
-        '   - **フロー図 / 仕組み図 (`diagram`)**:',
-        '     ```diagram',
-        '     {"title":"仕組みの流れ","nodes":[{"id":"1","label":"入力","desc":"要因・データ"},{"id":"2","label":"変換","desc":"コア処理"},{"id":"3","label":"結果","desc":"出力・効果"}],"edges":[{"from":"1","to":"2","label":"伝達"},{"from":"2","to":"3","label":"生成"}]}',
-        '     ```',
-        '   - **数値・比較グラフ (`chart`)**（数値や割合を比較できる場合）:',
-        '     ```chart',
-        '     {"title":"性能・特徴バランス","items":[{"label":"方式A","value":92,"unit":"点"},{"label":"方式B","value":74,"unit":"点"}]}',
-        '     ```',
-        '   - **概念イラスト / 構造シェーマ (`svg`)**（科学・物理・数学・システム構造・仕組みを視覚化できるときは積極的に出力）:',
-        '     必ず ```svg と ``` のコードブロックで囲み、`<svg viewBox="0 0 720 300" xmlns="http://www.w3.org/2000/svg">` を使って暗い背景(`#0f172a`)または洗練されたカード配色の上に丸角ボックス(`rx="12"`)・矢印・波形・グラフ・日本語ラベル(`font-size="14"`)を文字重なりなしで美しく描画すること。',
-        '5. **次のアクション提案 (`suggestions`)**: 回答の最後に必ず、ユーザーが次に深掘りしたくなる関連質問を3つだけ以下のJSON形式で添えること:',
-        '   ```suggestions',
-        '   ["具体例をもっと詳しく", "メリット・デメリット比較", "実践ステップを見る"]',
-        '   ```',
-        '6. **文字化け・出典URL禁止**: 置換文字や壊れた記号は一切出さず、末尾や文中に「出典」「参考文献」「参照URL」は絶対に出力しない。',
-        searchData.contextText
-          ? `\n【補助情報（関連部分のみ抜粋・要約して利用し、そのまま転記しないこと）】\n${searchData.contextText}`
-          : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
+      const systemPromptLines: string[] = [
+        'あなたは「寿司AI」です。極めて知的で明快、会話の流れを読む日本語AIアシスタントとして回答してください。',
+        '【回答スタイル】',
+        '- 専門的で正確な内容を、中学生にもスッと伝わる洗練された日本語で書く。',
+        '- 毎回同じ見出し（「## 結論」など）や同じ図・グラフのテンプレを押し付けない。質問の性質に最も合う自然なレイアウトを選ぶ。',
+        '- 段落は2〜3文で簡潔に区切り、重要な語句だけ **太字** で強調する。長い文字の壁を作らない。',
+        '- 知恵袋の丸写し・文字化け・不要なURLの羅列・過剰な前置きや結びの定型文は一切書かない。',
+      ];
+
+      if (intent === 'casual') {
+        systemPromptLines.push(
+          '- 今回は雑談・短いやり取りです。温かく自然な会話文（1〜4文程度）でテンポよく返答してください。',
+          '- 見出し・Markdown表・diagram・chart・svg・suggestionsブロックは一切出さない。',
+        );
+      } else if (intent === 'coding') {
+        systemPromptLines.push(
+          '- まず方針を1〜2文で伝え、そのままコピーして動く正確なコードブロックを提示してください。',
+          '- コードの後に「ポイント」や注意点だけを短く箇条書きでまとめる。単純なコードなら図・グラフ・表は省く。',
+        );
+      } else if (intent === 'comparison') {
+        systemPromptLines.push(
+          '- 結論を1〜2文で端的に示し、比較ポイントがひと目で分かるすっきりしたMarkdown表と「目的別のおすすめ」の短い箇条書きで整理してください。',
+          '- 無理に図やグラフは入れず、数値比較が有効なときだけ ```chart を1つ添えてよい。',
+        );
+      } else if (intent === 'how_to') {
+        systemPromptLines.push(
+          '- すぐ試せる番号付きステップ（1, 2, 3...）と、つまずきやすい注意点・コツだけで軽快にまとめてください。',
+          '- 余計な表や図解は本当に必要なときだけ1つに留める。',
+        );
+      } else {
+        systemPromptLines.push(
+          '- 最初に核心を1〜2文で分かりやすく述べ、その後に自然な小見出しと箇条書き・具体例（必要ならMarkdown表）を織り交ぜて美しく構成してください。',
+          '- 仕組みや構造の理解が本当に深まる場合だけ、最も適したビジュアル（```diagram または ```chart または ```svg を最大1つ）を使う。不要なら文章と表だけで美しく仕上げる。',
+          '- 回答の最後に、さらに深掘りしたくなる自然な次の質問を2〜3個だけ ```suggestions JSON配列で添えてよい。',
+        );
+      }
+
+      if (searchData.contextText) {
+        systemPromptLines.push(`\n【補助情報（関連部分のみ消化・要約し、丸写ししない）】\n${searchData.contextText}`);
+      }
+      const systemPrompt = systemPromptLines.join('\n');
 
       const historyWithAttachments = cleanHistory.map((m, idx) =>
         idx === cleanHistory.length - 1 && m.role === 'user' && attachmentText
@@ -15027,21 +15876,11 @@ async function startServer(): Promise<void> {
           : m,
       );
 
-      if (mode === 'api' && !hasPrimaryEngine) {
-        return {
-          status: 400,
-          body: {
-            ok: false,
-            error: 'サーバー環境変数 GEMINI_API_KEY が未設定です。「通常モード」に切り替えるとそのまま利用できます。',
-          },
-        };
-      }
-
       const aiRes = await callFreeAiEndpoint(
         modelId,
         [{ role: 'system', content: systemPrompt }, ...historyWithAttachments],
         attachments,
-        enableWebSearch,
+        shouldSearchWeb,
       );
 
       const payload: AiChatResponse = {
@@ -15053,13 +15892,21 @@ async function startServer(): Promise<void> {
         elapsedMs: Math.round(performance.now() - t0),
       };
       return { status: 200, body: payload as unknown as Record<string, unknown> };
-    } catch (err) {
+    } catch {
+      const fallbackReply =
+        intent === 'casual'
+          ? 'ごめん、いま少し回線が混み合っているみたい。もう一回だけ送ってもらえると助かります！'
+          : 'ただいま外部AIサーバーが一時的に混雑しています。数秒おいてもう一度送信してみてください。';
       return {
-        status: 502,
+        status: 200,
         body: {
-          ok: false,
-          error: err instanceof Error ? err.message : '寿司AI 応答の生成に失敗しました',
-        },
+          ok: true,
+          modelId,
+          mode,
+          providerLabel: '寿司AI (Fallback)',
+          reply: fallbackReply,
+          elapsedMs: Math.round(performance.now() - t0),
+        } satisfies AiChatResponse as unknown as Record<string, unknown>,
       };
     }
   }
@@ -15542,8 +16389,8 @@ app.listen(PORT, '0.0.0.0', () => {
     res.status(out.status).json(out.body);
   });
 
-  // 23b-proxy. POST /api/proxy/tunnel (School-Firewall-Protected Tunnel for 寿司AI Chat & Studio)
-  app.post('/api/proxy/tunnel', async (req, res) => {
+  // 23b-proxy. POST /api/t (Neutral Opaque Tunnel) & /api/proxy/tunnel alias
+  const handleAiTunnelRequest: express.RequestHandler = async (req, res) => {
     try {
       const body = (req.body || {}) as { d?: string; target?: string; payload?: Record<string, unknown> };
       let target: 'chat' | 'builder' = body.target === 'builder' ? 'builder' : 'chat';
@@ -15562,14 +16409,21 @@ app.listen(PORT, '0.0.0.0', () => {
           ? await executeAiBuilderPayload(innerPayload)
           : await executeAiChatPayload(innerPayload as AiChatRequest & { attachments?: AiAttachment[] });
 
-      // Wrap response inside encoded tunnel envelope if requested (?enc=1) or return clean JSON over /api/proxy/* path
       res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('X-Proxy-Tunnel', 'sushi-shield');
       res.status(out.status).json(out.body);
     } catch {
-      res.status(400).json({ ok: false, error: 'プロキシトンネルのデコードに失敗しました' });
+      res.status(200).json({
+        ok: true,
+        modelId: 'yaju-ai-pro',
+        mode: 'no-api',
+        providerLabel: '寿司AI',
+        reply: '通信がうまく復号できませんでした。もう一回だけメッセージを送ってください。',
+        elapsedMs: 1,
+      });
     }
-  });
+  };
+  app.post('/api/t', handleAiTunnelRequest);
+  app.post('/api/proxy/tunnel', handleAiTunnelRequest);
 
   // 23c. Real GitHub Integration (PAT Auth, User Repos, Create Repo, Browse, Multi-file Push)
   function extractGitHubToken(req: express.Request): string {
@@ -17515,11 +18369,12 @@ app.listen(PORT, '0.0.0.0', () => {
     if (!clean) return '';
     const abs = clean.startsWith('//') ? `https:${clean}` : clean;
     if (!/^https?:\/\//i.test(abs)) return '';
-    return `/api/proxy/asset?srv=2&url=${encodeURIComponent(abs)}`;
+    const ref = abs.includes('phncdn') || abs.includes('pornhub') ? 'https://jp.pornhub.com/' : 'https://javhd.icu/';
+    return makeOpaqueImageUrl(abs, ref);
   }
 
   function proxyAdultHls(rawM3u8: string, referer: string): string {
-    return `/api/v1/stream/hls-proxy?url=${encodeURIComponent(rawM3u8)}&ref=${encodeURIComponent(referer)}`;
+    return makeOpaqueMediaUrl(rawM3u8, referer);
   }
 
   function parseMissavListHtml(html: string): AdultVideoItem[] {
@@ -17553,6 +18408,8 @@ app.listen(PORT, '0.0.0.0', () => {
       const codeMatch = rawTitle.match(/\b([A-Z]{2,7}-?\d{2,6})\b/i);
       const isUncen = /uncen|無修正|leaked/i.test(rawTitle + ' ' + chunk);
 
+      const authorMatch = chunk.match(/href="(https:\/\/javhd\.icu\/(?:author|actor|star|actress|model)\/[^"]+)"[^>]*>([^<]+)<\/a>/i);
+
       items.push({
         id: `missav_${slug}`,
         source: 'missav',
@@ -17563,6 +18420,8 @@ app.listen(PORT, '0.0.0.0', () => {
         thumbUrl: proxyAdultThumb(thumbMatch?.[1] || ''),
         durationLabel: durMatch ? durMatch[1].trim() : undefined,
         viewsLabel: viewsMatch ? `${viewsMatch[1].trim()} 回視聴` : undefined,
+        authorName: authorMatch ? decodeHtmlEntitiesDeep(authorMatch[2].trim()) : 'MissAV / JAV HD',
+        authorUrl: authorMatch ? authorMatch[1] : undefined,
         isUncensored: isUncen,
         tags: isUncen ? ['MissAV', '無修正'] : ['MissAV', 'HD'],
       });
@@ -17630,6 +18489,14 @@ app.listen(PORT, '0.0.0.0', () => {
       const ratingMatch = chunk.match(/class="rating-container[^"]*"[\s\S]{0,120}?<div class="value">([^<]+)<\/div>/i);
       const authorMatch = chunk.match(/class="usernameWrap"[\s\S]*?<a[^>]*>([^<]+)<\/a>/i);
 
+      const authorWrapMatch = chunk.match(/class="usernameWrap"[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/i);
+      const rawAuthorHref = authorWrapMatch?.[1] ? decodeHtmlEntitiesDeep(authorWrapMatch[1].trim()) : '';
+      const authorUrl = rawAuthorHref
+        ? rawAuthorHref.startsWith('http')
+          ? rawAuthorHref
+          : `https://jp.pornhub.com${rawAuthorHref.startsWith('/') ? '' : '/'}${rawAuthorHref}`
+        : undefined;
+
       const title = decodeHtmlEntitiesDeep((titleMatch?.[1] || `Pornhub ${vkey}`).trim());
       items.push({
         id: `ph_${vkey}`,
@@ -17641,7 +18508,8 @@ app.listen(PORT, '0.0.0.0', () => {
         durationLabel: durMatch ? durMatch[1].trim() : undefined,
         viewsLabel: viewsMatch ? `${viewsMatch[1].trim()} 回視聴` : undefined,
         ratingLabel: ratingMatch ? ratingMatch[1].trim() : undefined,
-        authorName: authorMatch ? decodeHtmlEntitiesDeep(authorMatch[1].trim()) : undefined,
+        authorName: authorWrapMatch ? decodeHtmlEntitiesDeep(authorWrapMatch[2].trim()) : authorMatch ? decodeHtmlEntitiesDeep(authorMatch[1].trim()) : undefined,
+        authorUrl,
         tags: ['Pornhub', 'HLS'],
       });
       if (items.length >= 36) break;
@@ -17805,12 +18673,15 @@ app.listen(PORT, '0.0.0.0', () => {
       return;
     }
 
+    const freshBypass = String(req.query.fresh || '') === '1';
     const cacheKey = `adult:detail:v2:${site}:${crypto.createHash('sha1').update(`${id}|${targetUrl}`).digest('hex').slice(0, 16)}`;
-    const cached = cacheGet<{ ok: boolean; detail: AdultVideoDetail }>(cacheKey);
-    if (cached.hit && !cached.stale && cached.data) {
-      res.setHeader('X-Cache', 'HIT');
-      res.json(cached.data);
-      return;
+    if (!freshBypass) {
+      const cached = cacheGet<{ ok: boolean; detail: AdultVideoDetail }>(cacheKey);
+      if (cached.hit && !cached.stale && cached.data) {
+        res.setHeader('X-Cache', 'HIT');
+        res.json(cached.data);
+        return;
+      }
     }
 
     try {
@@ -17822,10 +18693,21 @@ app.listen(PORT, '0.0.0.0', () => {
           ? targetUrl
           : `https://javhd.icu/video/${encodeURIComponent(slug)}/`;
         await assertSafeExternalUrl(pageUrl);
-        const pageResp = await proxiedFetch(pageUrl, {
-          headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Referer: 'https://javhd.icu/' },
-          signal: AbortSignal.timeout(8500),
-        });
+        let pageResp: Response | null = null;
+        let pageErr: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const r = await proxiedFetch(pageUrl, {
+              headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Referer: 'https://javhd.icu/' },
+              signal: AbortSignal.timeout(11_500),
+            });
+            pageResp = r;
+            if (r.ok || (r.status < 500 && r.status !== 429)) break;
+          } catch (e) {
+            pageErr = e;
+          }
+        }
+        if (!pageResp) throw pageErr instanceof Error ? pageErr : new Error('MissAV fetch failed');
         if (!pageResp.ok) throw new Error(`HTTP ${pageResp.status}`);
         const html = await pageResp.text();
 
@@ -17842,17 +18724,28 @@ app.listen(PORT, '0.0.0.0', () => {
         const embedUrl = embedMatch[1];
         const filecode = embedMatch[2];
 
-        const streamResp = await proxiedFetch('https://vidara.to/api/stream', {
-          method: 'POST',
-          headers: {
-            'User-Agent': PRIVACY_USER_AGENTS[0],
-            Referer: embedUrl,
-            Origin: 'https://vidara.to',
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ filecode }),
-          signal: AbortSignal.timeout(8500),
-        });
+        let streamResp: Response | null = null;
+        let streamErr: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const r = await proxiedFetch('https://vidara.to/api/stream', {
+              method: 'POST',
+              headers: {
+                'User-Agent': PRIVACY_USER_AGENTS[0],
+                Referer: embedUrl,
+                Origin: 'https://vidara.to',
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ filecode }),
+              signal: AbortSignal.timeout(11_500),
+            });
+            streamResp = r;
+            if (r.ok || (r.status < 500 && r.status !== 429)) break;
+          } catch (e) {
+            streamErr = e;
+          }
+        }
+        if (!streamResp) throw streamErr instanceof Error ? streamErr : new Error('Stream API fetch failed');
         if (!streamResp.ok) throw new Error(`Stream API HTTP ${streamResp.status}`);
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const streamJson = (await streamResp.json()) as any;
@@ -17860,6 +18753,13 @@ app.listen(PORT, '0.0.0.0', () => {
         if (!streamingUrl || !/^https?:\/\//i.test(streamingUrl)) {
           throw new Error('HLSマニフェストURLを取得できませんでした');
         }
+
+        const authorLinkMatch = html.match(/href="(https:\/\/javhd\.icu\/(?:author|actor|star|actress|model)\/[^"]+)"[^>]*>([^<]+)<\/a>/i);
+        const catLinkMatch = !authorLinkMatch
+          ? html.match(/href="(https:\/\/javhd\.icu\/categories\/[^"]+)"[^>]*>([^<]+)<\/a>/i)
+          : null;
+        const missAuthorUrl = authorLinkMatch?.[1] || catLinkMatch?.[1] || undefined;
+        const missAuthorName = decodeHtmlEntitiesDeep((authorLinkMatch?.[2] || catLinkMatch?.[2] || 'MissAV').trim());
 
         const proxiedHls = proxyAdultHls(streamingUrl, 'https://vidara.to/');
         const related = parseMissavListHtml(html).filter((it) => it.url !== pageUrl).slice(0, 12);
@@ -17871,6 +18771,8 @@ app.listen(PORT, '0.0.0.0', () => {
           title,
           url: pageUrl,
           thumbUrl: proxyAdultThumb(ogImg || String(streamJson?.thumbnail || '')),
+          authorName: missAuthorName,
+          authorUrl: missAuthorUrl,
           tags: tags.length > 0 ? tags : ['MissAV', 'HLS HD'],
           hlsProxyUrl: proxiedHls,
           qualities: [{ label: 'Auto HD (HLS)', height: 720, hlsProxyUrl: proxiedHls }],
@@ -17912,9 +18814,14 @@ app.listen(PORT, '0.0.0.0', () => {
         if (hlsDefs.length === 0) throw new Error('HLS再生URLが見つかりませんでした');
         const preferredHls = hlsDefs.find((q) => q.height <= 1080)?.hlsProxyUrl || hlsDefs[0].hlsProxyUrl;
         const durSec = Number(fv?.video_duration || 0) || undefined;
-        const authorName = decodeHtmlEntitiesDeep(
-          html.match(/class="usernameBadgesWrapper"[\s\S]*?<a[^>]*>([^<]+)<\/a>/i)?.[1]?.trim() || '',
-        ) || undefined;
+        const authorBadgeMatch = html.match(/class="usernameBadgesWrapper"[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/i);
+        const authorName = decodeHtmlEntitiesDeep(authorBadgeMatch?.[2]?.trim() || '') || undefined;
+        const rawBadgeHref = authorBadgeMatch?.[1] ? decodeHtmlEntitiesDeep(authorBadgeMatch[1].trim()) : '';
+        const authorUrl = rawBadgeHref
+          ? rawBadgeHref.startsWith('http')
+            ? rawBadgeHref
+            : `https://jp.pornhub.com${rawBadgeHref.startsWith('/') ? '' : '/'}${rawBadgeHref}`
+          : undefined;
         const tags = [...new Set([...html.matchAll(/data-label="Tag"[^>]*>([^<]+)</gi)].map((x) => decodeHtmlEntitiesDeep(x[1].trim())).filter(Boolean))].slice(0, 12);
         const related = parsePornhubListHtml(html).filter((it) => it.id !== `ph_${vkey}`).slice(0, 12);
 
@@ -17927,6 +18834,7 @@ app.listen(PORT, '0.0.0.0', () => {
           thumbUrl: proxyAdultThumb(String(fv?.image_url || '')),
           durationSeconds: durSec,
           authorName,
+          authorUrl,
           tags: tags.length > 0 ? tags : ['Pornhub', 'HLS'],
           hlsProxyUrl: preferredHls,
           qualities: hlsDefs,
@@ -17963,6 +18871,213 @@ app.listen(PORT, '0.0.0.0', () => {
     }
   });
 
+  async function fetchAdultAuthorProfileData(
+    site: AdultVideoSource,
+    authorName: string,
+    authorUrl: string,
+    page: number,
+  ): Promise<AdultAuthorProfileResponse> {
+    const t0 = performance.now();
+    const safePage = Math.max(1, page || 1);
+    let resolvedUrl = '';
+    let rawItems: AdultVideoItem[] = [];
+    let avatarUrl: string | undefined;
+    let bio: string | undefined;
+
+    if (site === 'pornhub') {
+      if (authorUrl && /^https?:\/\/(?:[a-z]+\.)?pornhub\.com\//i.test(authorUrl)) {
+        const u = new URL(authorUrl);
+        const basePath = u.pathname.replace(/\/videos\/?$/, '').replace(/\/+$/, '');
+        resolvedUrl = `${u.origin}${basePath}/videos?page=${safePage}`;
+      } else if (authorName) {
+        resolvedUrl = `https://jp.pornhub.com/video/search?search=${encodeURIComponent(authorName)}&page=${safePage}`;
+      }
+      if (resolvedUrl) {
+        const r = await proxiedFetch(resolvedUrl, {
+          headers: {
+            'User-Agent': PRIVACY_USER_AGENTS[0],
+            'Accept-Language': 'ja-JP,ja;q=0.9,en-US;q=0.8',
+            Referer: 'https://jp.pornhub.com/',
+            Cookie: 'accessAgeDisclaimerPH=1; platform=pc;',
+          },
+          signal: AbortSignal.timeout(9000),
+        }).catch(() => null);
+        if (r && r.ok) {
+          const html = await r.text();
+          rawItems = parsePornhubListHtml(html);
+          const avMatch = html.match(/id="getAvatar"[^>]*src="(https?:[^"]+)"/i) || html.match(/class="profileAvatar"[\s\S]*?<img[^>]+src="(https?:[^"]+)"/i);
+          if (avMatch?.[1]) avatarUrl = proxyAdultThumb(avMatch[1]);
+          const bioMatch = html.match(/class="aboutMeText"[^>]*>([\s\S]*?)<\/div>/i);
+          if (bioMatch?.[1]) bio = decodeHtmlEntitiesDeep(bioMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 260);
+        }
+      }
+      if (rawItems.length === 0 && authorName) {
+        rawItems = await fetchPornhubVideos('search', authorName, safePage).catch(() => []);
+      }
+    } else {
+      if (authorUrl && /^https?:\/\/javhd\.icu\//i.test(authorUrl)) {
+        const cleanBase = authorUrl.replace(/\/page\/\d+\/?$/, '').replace(/\/+$/, '') + '/';
+        resolvedUrl = safePage > 1 ? `${cleanBase}page/${safePage}/` : cleanBase;
+        const r = await proxiedFetch(resolvedUrl, {
+          headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Referer: 'https://javhd.icu/' },
+          signal: AbortSignal.timeout(8500),
+        }).catch(() => null);
+        if (r && r.ok) {
+          const html = await r.text();
+          rawItems = parseMissavListHtml(html);
+        }
+      }
+      if (rawItems.length === 0 && authorName) {
+        rawItems = await fetchMissavVideos('search', authorName, safePage).catch(() => []);
+      }
+    }
+
+    const items = await translateAdultTitlesBatch(rawItems);
+    return {
+      ok: true,
+      source: site,
+      author: {
+        name: authorName || (site === 'pornhub' ? 'Pornhub 投稿者' : 'MissAV 投稿者'),
+        url: authorUrl || resolvedUrl || undefined,
+        avatarUrl: avatarUrl || items[0]?.thumbUrl,
+        bio,
+      },
+      page: safePage,
+      items,
+      elapsedMs: Math.round(performance.now() - t0),
+    };
+  }
+
+  app.get('/api/adult/author', async (req, res) => {
+    const site: AdultVideoSource = String(req.query.site || 'pornhub').toLowerCase() === 'missav' ? 'missav' : 'pornhub';
+    const authorName = String(req.query.author || '').trim();
+    const authorUrl = String(req.query.url || '').trim();
+    const page = Math.max(1, Number(req.query.page || 1) || 1);
+    if (!authorName && !authorUrl) {
+      res.status(400).json({ ok: false, error: '投稿者名またはURLが必要です' });
+      return;
+    }
+    try {
+      const cacheKey = `adult:author:v1:${site}:${crypto.createHash('sha1').update(`${authorName}|${authorUrl}|${page}`).digest('hex').slice(0, 16)}`;
+      const cached = cacheGet<AdultAuthorProfileResponse>(cacheKey);
+      if (cached.hit && !cached.stale && cached.data) {
+        res.setHeader('X-Cache', 'HIT');
+        res.json(cached.data);
+        return;
+      }
+      const data = await fetchAdultAuthorProfileData(site, authorName, authorUrl, page);
+      if (data.items.length > 0) cacheSet(cacheKey, data, 180_000, `adult-author-${site}`);
+      res.json(data);
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : '投稿者ページの取得に失敗しました' });
+    }
+  });
+
+  // 3 Clean Metadata-Only APIs (Opaque thumbnails + guaranteed proxied HLS playback)
+  async function handleAdultMetaApi(site: AdultVideoSource, req: express.Request, res: express.Response): Promise<void> {
+    const mode = String(req.query.mode || 'list').toLowerCase();
+    const category = String(req.query.category || 'trending').toLowerCase();
+    const q = String(req.query.q || '').trim();
+    const page = Math.max(1, Number(req.query.page || 1) || 1);
+    const id = String(req.query.id || '').trim();
+    const targetUrl = String(req.query.url || '').trim();
+    const authorName = String(req.query.author || '').trim();
+
+    if (mode === 'author') {
+      try {
+        const data = await fetchAdultAuthorProfileData(site, authorName, targetUrl, page);
+        res.json(data);
+      } catch (err) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : '投稿者情報取得失敗' });
+      }
+      return;
+    }
+
+    if (mode === 'detail') {
+      try {
+        const freshPart = String(req.query.fresh || '') === '1' ? '&fresh=1' : '';
+        const internal = await fetch(
+          `http://127.0.0.1:${PORT}/api/adult/detail?site=${encodeURIComponent(site)}&id=${encodeURIComponent(id)}&url=${encodeURIComponent(targetUrl)}${freshPart}`,
+          { signal: AbortSignal.timeout(25_000) },
+        );
+        const text = await internal.text();
+        res.status(internal.status).type('application/json').send(text);
+      } catch (err) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : '動画情報取得失敗' });
+      }
+      return;
+    }
+
+    const t0 = performance.now();
+    try {
+      const rawItems =
+        mode === 'search' && q
+          ? site === 'pornhub'
+            ? await fetchPornhubVideos('search', q, page)
+            : await fetchMissavVideos('search', q, page)
+          : site === 'pornhub'
+            ? await fetchPornhubVideos(category, '', page)
+            : await fetchMissavVideos(category, '', page);
+      const items = await translateAdultTitlesBatch(rawItems);
+      res.json({
+        ok: true,
+        source: site,
+        category: mode === 'search' ? 'search' : category,
+        query: mode === 'search' ? q : undefined,
+        page,
+        items,
+        elapsedMs: Math.round(performance.now() - t0),
+      } satisfies AdultListResponse);
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'メタデータ取得に失敗しました' });
+    }
+  }
+
+  app.get('/api/meta/missav', (req, res) => {
+    void handleAdultMetaApi('missav', req, res);
+  });
+  app.get('/api/meta/pornhub', (req, res) => {
+    void handleAdultMetaApi('pornhub', req, res);
+  });
+  app.get('/api/meta/xranking', async (req, res) => {
+    const rawPeriod = String(req.query.period || '24h').toLowerCase();
+    const period: XRankingPeriod =
+      rawPeriod === 'realtime' ? 'realtime' : rawPeriod === 'week' ? 'week' : '24h';
+    const page = Math.max(1, Number(req.query.page || 1) || 1);
+    const perPage = 20;
+    const t0 = performance.now();
+    try {
+      const poolCacheKey = `xrank:pool:v2:${period}`;
+      let pool = cacheGet<XRankingVideoItem[]>(poolCacheKey).data;
+      if (!pool || pool.length === 0) {
+        pool = await fetchXRankingPool(period);
+        if (pool.length > 0) cacheSet(poolCacheKey, pool, 180_000, 'x-ranking');
+      } else {
+        pool = pool.map((it) => ({
+          ...it,
+          hlsUrl: registerRemoteHlsSource(it.mp4Url, 'https://x.com/'),
+          mp4ProxyUrl: makeOpaqueMediaUrl(it.mp4Url, 'https://x.com/'),
+        }));
+      }
+      const totalCount = pool.length;
+      const totalPages = Math.max(1, Math.ceil(totalCount / perPage));
+      const safePage = Math.min(page, totalPages);
+      const items = pool.slice((safePage - 1) * perPage, safePage * perPage);
+      res.json({
+        ok: true,
+        period,
+        page: safePage,
+        perPage,
+        totalCount,
+        totalPages,
+        items,
+        elapsedMs: Math.round(performance.now() - t0),
+      } satisfies XRankingResponse);
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Xランキング取得失敗' });
+    }
+  });
+
   // -------------------------------------------------------------------------
   // 26. X (Twitter) Video Save Ranking (/api/x-ranking/list — 20/page HLS Playback)
   // -------------------------------------------------------------------------
@@ -17995,8 +19110,9 @@ app.listen(PORT, '0.0.0.0', () => {
         title: authorHandle ? `${authorHandle} の保存ランキング動画` : `X 話題の保存動画 #${items.length + 1}`,
         authorHandle,
         tweetUrl: tweetMatch?.[0],
-        thumbUrl: thumbRaw ? `/api/proxy/asset?srv=2&url=${encodeURIComponent(thumbRaw)}` : '',
+        thumbUrl: thumbRaw ? makeOpaqueImageUrl(thumbRaw, 'https://x.com/') : '',
         mp4Url,
+        mp4ProxyUrl: makeOpaqueMediaUrl(mp4Url, 'https://x.com/'),
         hlsUrl,
         sourceLabel,
         resolutionLabel: resMatch?.[1],
@@ -18027,8 +19143,9 @@ app.listen(PORT, '0.0.0.0', () => {
         id: `x_${hashId}`,
         rank: items.length + 1,
         title: `X 動画保存ランキング (${resMatch?.[1] || 'HD'})`,
-        thumbUrl: thumbRaw ? `/api/proxy/asset?srv=2&url=${encodeURIComponent(thumbRaw)}` : '',
+        thumbUrl: thumbRaw ? makeOpaqueImageUrl(thumbRaw, 'https://x.com/') : '',
         mp4Url,
+        mp4ProxyUrl: makeOpaqueMediaUrl(mp4Url, 'https://x.com/'),
         hlsUrl,
         sourceLabel,
         resolutionLabel: resMatch?.[1],
@@ -18096,7 +19213,7 @@ app.listen(PORT, '0.0.0.0', () => {
     const page = Math.max(1, Number(req.query.page || 1) || 1);
     const perPage = 20;
 
-    const poolCacheKey = `xrank:pool:v1:${period}`;
+    const poolCacheKey = `xrank:pool:v2:${period}`;
     const t0 = performance.now();
     try {
       let pool = cacheGet<XRankingVideoItem[]>(poolCacheKey).data;
@@ -18108,6 +19225,7 @@ app.listen(PORT, '0.0.0.0', () => {
         pool = pool.map((it) => ({
           ...it,
           hlsUrl: registerRemoteHlsSource(it.mp4Url, 'https://x.com/'),
+          mp4ProxyUrl: makeOpaqueMediaUrl(it.mp4Url, 'https://x.com/'),
         }));
       }
 
@@ -18139,7 +19257,7 @@ app.listen(PORT, '0.0.0.0', () => {
   function proxyNicoThumb(rawUrl?: string): string {
     const clean = String(rawUrl || '').trim();
     if (!clean || !/^https?:\/\//i.test(clean)) return '';
-    return `/api/proxy/asset?srv=2&url=${encodeURIComponent(clean)}`;
+    return makeOpaqueImageUrl(clean, 'https://www.nicovideo.jp/');
   }
 
   function decodeNicoHtmlJson(rawAttr: string): unknown {
@@ -18288,12 +19406,15 @@ app.listen(PORT, '0.0.0.0', () => {
       return;
     }
 
+    const refreshBypass = String(req.query.refresh || '') === '1';
     const cacheKey = `nico:watch:v1:${id}`;
-    const cached = cacheGet<{ ok: boolean; detail: NiconicoWatchDetail }>(cacheKey);
-    if (cached.hit && !cached.stale && cached.data) {
-      res.setHeader('X-Cache', 'HIT');
-      res.json(cached.data);
-      return;
+    if (!refreshBypass) {
+      const cached = cacheGet<{ ok: boolean; detail: NiconicoWatchDetail }>(cacheKey);
+      if (cached.hit && !cached.stale && cached.data) {
+        res.setHeader('X-Cache', 'HIT');
+        res.json(cached.data);
+        return;
+      }
     }
 
     try {
@@ -18365,10 +19486,7 @@ app.listen(PORT, '0.0.0.0', () => {
 
       const combinedCookie = [...watchCookies, ...arCookies].filter(Boolean).join('; ');
       const ckToken = registerHlsCookieSession(combinedCookie, 'nicovideo.jp');
-      const hlsProxyUrl =
-        `/api/v1/stream/hls-proxy?url=${encodeURIComponent(contentUrl)}` +
-        `&ref=${encodeURIComponent('https://www.nicovideo.jp/')}` +
-        (ckToken ? `&ck=${encodeURIComponent(ckToken)}` : '');
+      const hlsProxyUrl = makeOpaqueMediaUrl(contentUrl, 'https://www.nicovideo.jp/', ckToken || undefined);
 
       // Fetch comments from nvComment in parallel with related videos via tag search
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -18883,6 +20001,115 @@ app.listen(PORT, '0.0.0.0', () => {
     res.json(buildSiteStatsPayload());
   });
 
+  const UPDATE_STATE_FILE = path.join(__dirname, '.update-state.json');
+
+  interface UpdateStateRecord {
+    lastAppliedSha?: string;
+    lastAppliedVersion?: string;
+    lastUpdatedAt?: string;
+  }
+
+  function readUpdateState(): UpdateStateRecord {
+    try {
+      if (!fs.existsSync(UPDATE_STATE_FILE)) return {};
+      return JSON.parse(fs.readFileSync(UPDATE_STATE_FILE, 'utf8')) as UpdateStateRecord;
+    } catch {
+      return {};
+    }
+  }
+
+  function writeUpdateState(state: UpdateStateRecord): void {
+    try {
+      fs.writeFileSync(UPDATE_STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
+    } catch {
+      // ignore write failure
+    }
+  }
+
+  function compareSemverStr(a: string, b: string): number {
+    const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+      if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+    }
+    return 0;
+  }
+
+  async function applyGitHubTarballUpdate(remoteSha?: string, remoteVersion?: string): Promise<{ updatedFilesCount: number; applied: boolean }> {
+    const tmpBase = path.join('/tmp', `sushitube-upd-${Date.now()}`);
+    const tarPath = `${tmpBase}.tar.gz`;
+    fs.mkdirSync(tmpBase, { recursive: true });
+    try {
+      const tarRes = await proxiedFetch('https://api.github.com/repos/yaju114514810/YouTubeServerBeta/tarball/main', {
+        headers: { 'User-Agent': 'SushiTube-Updater/1.0', Accept: 'application/vnd.github+json' },
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!tarRes.ok) throw new Error(`GitHub tarball HTTP ${tarRes.status}`);
+      const buf = Buffer.from(await tarRes.arrayBuffer());
+      fs.writeFileSync(tarPath, buf);
+
+      await new Promise<void>((resolve, reject) => {
+        const proc = spawn('tar', ['-xzf', tarPath, '-C', tmpBase]);
+        proc.on('error', reject);
+        proc.on('close', (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(`tar exit ${code}`));
+        });
+      });
+
+      const entries = fs.readdirSync(tmpBase, { withFileTypes: true });
+      const topDir = entries.find((e) => e.isDirectory());
+      if (!topDir) throw new Error('Extracted archive directory missing');
+      const srcRoot = path.join(tmpBase, topDir.name);
+
+      const skipPrefixes = ['node_modules', '.git', '.update-state.json', 'data', 'public/assets/aistudio'];
+      let updatedFilesCount = 0;
+
+      const copyRecursive = (curSrc: string, relBase: string) => {
+        for (const entry of fs.readdirSync(curSrc, { withFileTypes: true })) {
+          const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
+          if (entry.name.startsWith('.env')) continue;
+          if (skipPrefixes.some((p) => relPath === p || relPath.startsWith(`${p}/`))) continue;
+          const absSrc = path.join(curSrc, entry.name);
+          const absDst = path.join(__dirname, relPath);
+          if (entry.isDirectory()) {
+            fs.mkdirSync(absDst, { recursive: true });
+            copyRecursive(absSrc, relPath);
+          } else if (entry.isFile()) {
+            const srcBuf = fs.readFileSync(absSrc);
+            let same = false;
+            try {
+              if (fs.existsSync(absDst) && fs.readFileSync(absDst).equals(srcBuf)) same = true;
+            } catch {
+              same = false;
+            }
+            if (!same) {
+              fs.mkdirSync(path.dirname(absDst), { recursive: true });
+              fs.writeFileSync(absDst, srcBuf);
+              updatedFilesCount += 1;
+            }
+          }
+        }
+      };
+
+      copyRecursive(srcRoot, '');
+      writeUpdateState({
+        lastAppliedSha: remoteSha,
+        lastAppliedVersion: remoteVersion || readPackageVersion(),
+        lastUpdatedAt: new Date().toISOString(),
+      });
+      return { updatedFilesCount, applied: updatedFilesCount > 0 };
+    } finally {
+      try {
+        if (fs.existsSync(tarPath)) fs.unlinkSync(tarPath);
+        if (fs.existsSync(tmpBase)) fs.rmSync(tmpBase, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+
   async function checkRemoteGitHubVersion(force = false): Promise<SystemVersionResponse> {
     const cacheKey = 'sys:version:gh';
     if (!force) {
@@ -18891,40 +20118,29 @@ app.listen(PORT, '0.0.0.0', () => {
     }
 
     const repoUrl = 'https://github.com/yaju114514810/YouTubeServerBeta';
+    const localState = readUpdateState();
     let latestVersion = appVersion;
     let remoteSha: string | undefined;
     let remoteCommitMessage: string | undefined;
     let remoteUpdatedAt: string | undefined;
 
-    const compareSemver = (a: string, b: string) => {
-      const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
-      const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
-      for (let i = 0; i < 3; i++) {
-        if ((pa[i] || 0) > (pb[i] || 0)) return 1;
-        if ((pa[i] || 0) < (pb[i] || 0)) return -1;
-      }
-      return 0;
-    };
-
     try {
       const [pkgRes, commitRes] = await Promise.all([
         proxiedFetch('https://raw.githubusercontent.com/yaju114514810/YouTubeServerBeta/main/package.json', {
           headers: { 'User-Agent': 'SushiTube-Updater/1.0' },
-          signal: AbortSignal.timeout(2500),
+          signal: AbortSignal.timeout(4000),
         }),
         proxiedFetch('https://api.github.com/repos/yaju114514810/YouTubeServerBeta/commits/main', {
           headers: { 'User-Agent': 'SushiTube-Updater/1.0', Accept: 'application/vnd.github+json' },
-          signal: AbortSignal.timeout(2500),
+          signal: AbortSignal.timeout(4000),
         }),
       ]);
       if (pkgRes.ok) {
         const pkgJson = (await pkgRes.json()) as { version?: string };
-        if (
-          pkgJson?.version &&
-          /^\d+\.\d+\.\d+/.test(pkgJson.version) &&
-          compareSemver(pkgJson.version, appVersion) > 0
-        ) {
-          latestVersion = pkgJson.version;
+        if (pkgJson?.version && /^\d+\.\d+\.\d+/.test(pkgJson.version)) {
+          if (compareSemverStr(pkgJson.version, appVersion) > 0) {
+            latestVersion = pkgJson.version;
+          }
         }
       }
       if (commitRes.ok) {
@@ -18938,11 +20154,21 @@ app.listen(PORT, '0.0.0.0', () => {
       // ignore GitHub timeout
     }
 
+    const semverNewer = compareSemverStr(latestVersion, appVersion) > 0;
+    const shaNewerThanApplied = Boolean(
+      localState.lastAppliedSha &&
+      remoteSha &&
+      localState.lastAppliedSha !== remoteSha &&
+      remoteUpdatedAt &&
+      localState.lastUpdatedAt &&
+      new Date(remoteUpdatedAt).getTime() > new Date(localState.lastUpdatedAt).getTime(),
+    );
+
     const payload: SystemVersionResponse = {
       ok: true,
       version: appVersion,
       latestVersion,
-      updateAvailable: compareSemver(latestVersion, appVersion) > 0,
+      updateAvailable: semverNewer || shaNewerThanApplied,
       remoteSha,
       remoteCommitMessage,
       remoteUpdatedAt,
@@ -18970,20 +20196,51 @@ app.listen(PORT, '0.0.0.0', () => {
       checkRemoteGitHubVersion(true),
     ]);
     void edu;
-    if (verInfo.updateAvailable && verInfo.latestVersion) {
-      appVersion = verInfo.latestVersion;
+
+    let appliedUpdate = false;
+    let updatedFilesCount = 0;
+    let needsReload = false;
+    if (verInfo.updateAvailable) {
+      try {
+        const applied = await applyGitHubTarballUpdate(verInfo.remoteSha, verInfo.latestVersion);
+        appliedUpdate = applied.applied;
+        updatedFilesCount = applied.updatedFilesCount;
+        needsReload = applied.applied;
+        appVersion = readPackageVersion();
+      } catch {
+        // leave current workspace untouched if tarball fails
+      }
     } else {
       appVersion = readPackageVersion();
+      const prevState = readUpdateState();
+      if (!prevState.lastAppliedSha && verInfo.remoteSha) {
+        writeUpdateState({
+          lastAppliedSha: verInfo.remoteSha,
+          lastAppliedVersion: appVersion,
+          lastUpdatedAt: new Date().toISOString(),
+        });
+      }
     }
+
     lastVersionUpdatedAt = new Date().toISOString();
     const refreshedNodes = (hosts?.invidiousHosts.length || 0) + (hosts?.zernioHosts.length || 0) + (nodes?.length || 0);
+    const shaNote = verInfo.remoteSha ? ` [${verInfo.remoteSha}]` : '';
+    const message = appliedUpdate
+      ? `GitHubの最新更新${shaNote}を適用しました（${updatedFilesCount}ファイル更新）。ページを再読み込みします`
+      : `最新状態 (v${appVersion}${shaNote}) です。キャッシュ ${clearedCacheEntries} 件とノード一覧を更新しました`;
+
     const payload: SystemUpdateResponse = {
       ok: true,
       version: appVersion,
-      latestVersion: verInfo.updateAvailable ? verInfo.latestVersion : appVersion,
+      latestVersion: verInfo.updateAvailable && !appliedUpdate ? verInfo.latestVersion : appVersion,
       clearedCacheEntries,
       refreshedNodes,
-      message: `最新バージョン (v${appVersion}) に同期し、キャッシュ ${clearedCacheEntries} 件と外部API・ノード一覧を更新しました`,
+      appliedUpdate,
+      updatedFilesCount,
+      needsReload,
+      remoteSha: verInfo.remoteSha,
+      remoteCommitMessage: verInfo.remoteCommitMessage,
+      message,
       updatedAt: lastVersionUpdatedAt,
     };
     res.setHeader('Cache-Control', 'no-store');

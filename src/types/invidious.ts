@@ -615,6 +615,20 @@ export interface PixivIllustDetail extends PixivIllustItem {
   pages: PixivPageItem[];
 }
 
+export interface PixivUserProfileResponse {
+  ok: boolean;
+  user: {
+    id: string;
+    name: string;
+    avatarUrl?: string;
+    bio?: string;
+    totalWorks?: number;
+    sourceKind?: string;
+  };
+  page: number;
+  items: PixivIllustItem[];
+}
+
 // ---------------------------------------------------------------------------
 // Manga Reader Types (Momonga / DoujinSmart / MangaRaw)
 // ---------------------------------------------------------------------------
@@ -651,6 +665,7 @@ export interface MangaDetail extends MangaItem {
   author?: string;
   chapters?: MangaChapter[];
   activeChapterUrl?: string;
+  related?: MangaItem[];
 }
 
 export interface MangaListResponse {
@@ -1118,6 +1133,11 @@ export interface SystemUpdateResponse {
   refreshedNodes: number;
   message: string;
   updatedAt: string;
+  appliedUpdate?: boolean;
+  updatedFilesCount?: number;
+  needsReload?: boolean;
+  remoteSha?: string;
+  remoteCommitMessage?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -1138,6 +1158,7 @@ export interface AdultVideoItem {
   viewsLabel?: string;
   ratingLabel?: string;
   authorName?: string;
+  authorUrl?: string;
   isUncensored?: boolean;
   tags: string[];
 }
@@ -1160,6 +1181,7 @@ export interface AdultVideoDetail {
   durationSeconds?: number;
   viewsLabel?: string;
   authorName?: string;
+  authorUrl?: string;
   tags: string[];
   hlsProxyUrl: string;
   qualities: AdultVideoStreamQuality[];
@@ -1171,6 +1193,20 @@ export interface AdultListResponse {
   source: AdultVideoSource;
   category: string;
   query?: string;
+  page: number;
+  items: AdultVideoItem[];
+  elapsedMs: number;
+}
+
+export interface AdultAuthorProfileResponse {
+  ok: boolean;
+  source: AdultVideoSource;
+  author: {
+    name: string;
+    url?: string;
+    avatarUrl?: string;
+    bio?: string;
+  };
   page: number;
   items: AdultVideoItem[];
   elapsedMs: number;
@@ -1189,6 +1225,7 @@ export interface XRankingVideoItem {
   tweetUrl?: string;
   thumbUrl: string;
   mp4Url: string;
+  mp4ProxyUrl?: string;
   hlsUrl: string;
   sourceLabel: string;
   resolutionLabel?: string;

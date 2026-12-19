@@ -5,9 +5,11 @@ export interface FastAttachOptions {
   src: string;
   isHls?: boolean;
   hlsLoader?: HlsConfig['loader'];
+  fallbackUrls?: string[];
   startAtSeconds?: number;
   minBufferTriggerSeconds?: number;
   autoPlay?: boolean;
+  stallTimeoutMs?: number;
   onAutoMuted?: () => void;
   onInstantStarted?: (bufferedSeconds: number) => void;
   onFatalError?: (message: string) => void;
@@ -16,6 +18,16 @@ export interface FastAttachOptions {
 
 export interface FastAttachHandle {
   destroy: () => void;
+}
+
+function looksLikeHlsUrl(url: string): boolean {
+  const low = url.toLowerCase();
+  return (
+    low.includes('.m3u8') ||
+    low.includes('hls-proxy') ||
+    low.startsWith('/api/h/') ||
+    (low.startsWith('/api/p/') && !low.includes('type=mp4'))
+  );
 }
 
 export function getVideoBufferedAhead(video: HTMLVideoElement): number {
@@ -39,31 +51,85 @@ export function attachFastHlsVideo(opts: FastAttachOptions): FastAttachHandle {
   const {
     video,
     src,
-    isHls = src.includes('.m3u8') || src.includes('hls-proxy'),
+    isHls = looksLikeHlsUrl(src),
     hlsLoader,
+    fallbackUrls = [],
     startAtSeconds = 0,
-    minBufferTriggerSeconds = 1.6,
+    minBufferTriggerSeconds = 0.4,
     autoPlay = true,
+    stallTimeoutMs = 6500,
     onAutoMuted,
     onInstantStarted,
     onFatalError,
     onHlsInstance,
   } = opts;
 
+  const sourcesQueue: { url: string; mode: 'hlsjs' | 'native' | 'direct' }[] = [];
+  const pushSource = (url: string, wantHls?: boolean) => {
+    const clean = (url || '').trim();
+    if (!clean) return;
+    const hlsLike = wantHls !== undefined ? wantHls : looksLikeHlsUrl(clean);
+    if (hlsLike) {
+      if (Hls.isSupported() && !sourcesQueue.some((s) => s.url === clean && s.mode === 'hlsjs')) {
+        sourcesQueue.push({ url: clean, mode: 'hlsjs' });
+      }
+      const canNat =
+        Boolean(video.canPlayType('application/vnd.apple.mpegurl')) ||
+        Boolean(video.canPlayType('application/x-mpegURL'));
+      if (canNat && !sourcesQueue.some((s) => s.url === clean && s.mode === 'native')) {
+        sourcesQueue.push({ url: clean, mode: 'native' });
+      }
+    } else if (!sourcesQueue.some((s) => s.url === clean && s.mode === 'direct')) {
+      sourcesQueue.push({ url: clean, mode: 'direct' });
+    }
+  };
+
+  pushSource(src, isHls);
+  for (const fb of fallbackUrls) {
+    if (fb && fb !== src) pushSource(fb);
+  }
+  if (sourcesQueue.length === 0) {
+    sourcesQueue.push({ url: src, mode: 'direct' });
+  }
+
   let destroyed = false;
   let started = false;
   let hls: Hls | null = null;
   let seekApplied = startAtSeconds <= 0;
+  let activeIdx = 0;
+  let stallTimer: number | null = null;
+  let networkRetryCount = 0;
+  let mediaRetryCount = 0;
+
+  const clearStallTimer = () => {
+    if (stallTimer !== null) {
+      window.clearTimeout(stallTimer);
+      stallTimer = null;
+    }
+  };
+
+  const destroyCurrentHls = () => {
+    if (hls) {
+      try {
+        hls.destroy();
+      } catch {
+        // ignore
+      }
+      hls = null;
+    }
+    onHlsInstance?.(null);
+  };
 
   const tryStartPlayback = () => {
     if (destroyed || !autoPlay || started) return;
     const bufferedAhead = getVideoBufferedAhead(video);
     const hasEnoughBuffer =
       bufferedAhead >= minBufferTriggerSeconds ||
-      video.readyState >= 3; // HAVE_FUTURE_DATA (ready for instant playback)
+      video.readyState >= 2;
     if (!hasEnoughBuffer) return;
 
     started = true;
+    clearStallTimer();
     if (!seekApplied && startAtSeconds > 0 && Number.isFinite(startAtSeconds)) {
       seekApplied = true;
       try {
@@ -87,6 +153,98 @@ export function attachFastHlsVideo(opts: FastAttachOptions): FastAttachHandle {
     }
   };
 
+  const advanceOrFail = (reason: string) => {
+    if (destroyed) return;
+    clearStallTimer();
+    destroyCurrentHls();
+    if (activeIdx + 1 < sourcesQueue.length) {
+      activeIdx += 1;
+      started = false;
+      networkRetryCount = 0;
+      mediaRetryCount = 0;
+      mountCurrent();
+      return;
+    }
+    onFatalError?.(reason || '再生エラーが発生しました');
+  };
+
+  const armStallWatchdog = () => {
+    clearStallTimer();
+    if (stallTimeoutMs <= 0) return;
+    stallTimer = window.setTimeout(() => {
+      if (destroyed || started || video.readyState >= 2) return;
+      advanceOrFail('読み込みがタイムアウトしました');
+    }, stallTimeoutMs);
+  };
+
+  const mountCurrent = () => {
+    if (destroyed) return;
+    const entry = sourcesQueue[activeIdx];
+    if (!entry) return;
+    armStallWatchdog();
+
+    if (entry.mode === 'hlsjs' && Hls.isSupported()) {
+      hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        startFragPrefetch: true,
+        capLevelToPlayerSize: false,
+        maxBufferLength: 16,
+        maxMaxBufferLength: 45,
+        maxBufferSize: 36 * 1024 * 1024,
+        backBufferLength: 15,
+        maxBufferHole: 0.6,
+        nudgeMaxRetry: 5,
+        fragLoadingMaxRetry: 3,
+        fragLoadingRetryDelay: 320,
+        manifestLoadingMaxRetry: 3,
+        manifestLoadingRetryDelay: 280,
+        abrEwmaDefaultEstimate: 8_000_000,
+        startPosition: startAtSeconds > 0 ? startAtSeconds : 0,
+        ...(hlsLoader ? { loader: hlsLoader } : {}),
+      });
+      onHlsInstance?.(hls);
+
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        networkRetryCount = 0;
+        tryStartPlayback();
+      });
+
+      hls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
+        if (destroyed) return;
+        // Prefer highest working quality quickly while keeping ABR enabled
+        if (data.levels && data.levels.length > 1) {
+          hls!.nextAutoLevel = data.levels.length - 1;
+        }
+        tryStartPlayback();
+      });
+
+      hls.on(Hls.Events.ERROR, (_ev, data) => {
+        if (destroyed || !data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetryCount < 2) {
+          networkRetryCount += 1;
+          window.setTimeout(() => {
+            if (!destroyed) hls?.startLoad();
+          }, 280 * networkRetryCount);
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetryCount < 2) {
+          mediaRetryCount += 1;
+          hls?.recoverMediaError();
+          return;
+        }
+        advanceOrFail(data.details || 'HLS再生エラーが発生しました');
+      });
+
+      hls.loadSource(entry.url);
+      hls.attachMedia(video);
+    } else {
+      onHlsInstance?.(null);
+      video.src = entry.url;
+      video.load();
+    }
+  };
+
   const onProgress = () => tryStartPlayback();
   const onLoadedData = () => tryStartPlayback();
   const onCanPlay = () => tryStartPlayback();
@@ -101,85 +259,34 @@ export function attachFastHlsVideo(opts: FastAttachOptions): FastAttachHandle {
     }
     tryStartPlayback();
   };
+  const onNativeError = () => {
+    if (destroyed) return;
+    const entry = sourcesQueue[activeIdx];
+    if (entry && entry.mode !== 'hlsjs') {
+      advanceOrFail('動画ストリームの読み込みに失敗しました');
+    }
+  };
 
   video.addEventListener('progress', onProgress);
   video.addEventListener('loadeddata', onLoadedData);
   video.addEventListener('canplay', onCanPlay);
   video.addEventListener('loadedmetadata', onLoadedMetadata);
+  video.addEventListener('error', onNativeError);
   video.preload = 'auto';
   video.playsInline = true;
 
-  const canNativeHls =
-    Boolean(video.canPlayType('application/vnd.apple.mpegurl')) ||
-    Boolean(video.canPlayType('application/x-mpegURL'));
-
-  if (isHls && Hls.isSupported()) {
-    hls = new Hls({
-      enableWorker: true,
-      lowLatencyMode: false,
-      startFragPrefetch: true,
-      maxBufferLength: 6,
-      maxMaxBufferLength: 24,
-      maxBufferSize: 18 * 1024 * 1024,
-      maxBufferHole: 0.5,
-      fragLoadingMaxRetry: 3,
-      manifestLoadingMaxRetry: 3,
-      abrEwmaDefaultEstimate: 4_500_000,
-      startPosition: startAtSeconds > 0 ? startAtSeconds : 0,
-      ...(hlsLoader ? { loader: hlsLoader } : {}),
-    });
-    onHlsInstance?.(hls);
-
-    hls.on(Hls.Events.FRAG_BUFFERED, () => {
-      tryStartPlayback();
-    });
-
-    hls.on(Hls.Events.MANIFEST_PARSED, () => {
-      if (destroyed) return;
-      tryStartPlayback();
-    });
-
-    hls.on(Hls.Events.ERROR, (_ev, data) => {
-      if (destroyed || !data.fatal) return;
-      if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-        hls?.startLoad();
-        return;
-      }
-      if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-        hls?.recoverMediaError();
-        return;
-      }
-      onFatalError?.(data.details || 'HLS再生エラーが発生しました');
-    });
-
-    hls.loadSource(src);
-    hls.attachMedia(video);
-  } else if (isHls && canNativeHls) {
-    onHlsInstance?.(null);
-    video.src = src;
-    video.load();
-  } else {
-    onHlsInstance?.(null);
-    video.src = src;
-    video.load();
-  }
+  mountCurrent();
 
   return {
     destroy: () => {
       destroyed = true;
+      clearStallTimer();
       video.removeEventListener('progress', onProgress);
       video.removeEventListener('loadeddata', onLoadedData);
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
-      if (hls) {
-        try {
-          hls.destroy();
-        } catch {
-          // ignore
-        }
-        hls = null;
-      }
-      onHlsInstance?.(null);
+      video.removeEventListener('error', onNativeError);
+      destroyCurrentHls();
     },
   };
 }
@@ -210,7 +317,7 @@ export class BackgroundPreplayPool {
   warm(
     key: string,
     src: string,
-    isHls = src.includes('.m3u8') || src.includes('hls-proxy'),
+    isHls = src.includes('.m3u8') || src.includes('hls-proxy') || src.startsWith('/api/p/') || src.startsWith('/api/h/'),
     hlsLoader?: HlsConfig['loader'],
   ): void {
     if (typeof document === 'undefined' || !key || !src) return;

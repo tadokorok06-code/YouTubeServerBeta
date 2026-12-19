@@ -192,6 +192,12 @@ export default function App() {
         method: 'POST',
       });
       setSystemUpdateMessage(res.data.message);
+      if (res.data.appliedUpdate && res.data.needsReload) {
+        window.setTimeout(() => {
+          window.location.reload();
+        }, 1500);
+        return;
+      }
       const ver = await probeApi<SystemVersionResponse>('/api/system/version?refresh=true').catch(() => null);
       if (ver?.data) {
         setVersionInfo(ver.data);

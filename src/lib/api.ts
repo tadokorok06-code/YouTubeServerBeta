@@ -295,6 +295,10 @@ export function toProxyImageUrl(
 
   const cdn = cdnOverride ?? loadAppSettings().imageProxyCdn;
 
+  if (trimmed.startsWith('/api/m/')) {
+    return trimmed;
+  }
+
   if (trimmed.startsWith('/api/pixiv/image-proxy') || trimmed.startsWith('/api/manga/image-proxy')) {
     try {
       const parsed = new URL(trimmed, 'http://localhost');
@@ -361,7 +365,7 @@ export function toServerProxiedImageUrl(
   if (!rawUrl) return '';
   const trimmed = rawUrl.trim();
   if (!trimmed) return '';
-  if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return trimmed;
+  if (trimmed.startsWith('data:') || trimmed.startsWith('blob:') || trimmed.startsWith('/api/m/')) return trimmed;
   if (trimmed.startsWith('/api/manga/image-proxy') || trimmed.startsWith('/api/pixiv/image-proxy')) {
     return toProxyImageUrl(trimmed, serverNum, cdn);
   }
@@ -369,11 +373,23 @@ export function toServerProxiedImageUrl(
   return toProxyImageUrl(trimmed, serverNum, cdn);
 }
 
+export function nextOpaqueImageFallbackUrl(currentSrc: string): string | null {
+  if (!currentSrc || !currentSrc.startsWith('/api/m/')) return null;
+  const basePath = currentSrc.split('?')[0];
+  const m = currentSrc.match(/[?&]fb=(\d+)/);
+  const currentFb = m ? Number(m[1]) : 0;
+  if (currentFb >= 3) return null;
+  return `${basePath}?fb=${currentFb + 1}`;
+}
+
 export function nextServerMangaFallbackUrl(
   rawUrl: string,
   currentSrc: string,
   preferredCdn: ImageProxyCdn = 'local',
 ): string | null {
+  if (rawUrl.startsWith('/api/m/') || currentSrc.startsWith('/api/m/')) {
+    return nextOpaqueImageFallbackUrl(currentSrc.startsWith('/api/m/') ? currentSrc : rawUrl);
+  }
   const targetRaw = unwrapImageProxyTarget(rawUrl);
   const cdns: ImageProxyCdn[] = [preferredCdn, ...IMAGE_PROXY_CDN_ORDER.filter((c) => c !== preferredCdn)];
   const candidates: string[] = cdns.map((c) => toServerProxiedImageUrl(rawUrl, c));
@@ -394,7 +410,7 @@ export function toDirectCdnImageUrl(
   cdn: ImageProxyCdn = loadAppSettings().imageProxyCdn,
 ): string {
   if (!rawUrl) return '';
-  if (rawUrl.startsWith('/api/manga/image-proxy')) {
+  if (rawUrl.startsWith('/api/m/') || rawUrl.startsWith('/api/manga/image-proxy')) {
     return toServerProxiedImageUrl(rawUrl, cdn);
   }
   const target = unwrapImageProxyTarget(rawUrl);
@@ -410,6 +426,9 @@ export function nextFallbackImageUrl(
   currentSrc: string,
   preferredCdn: ImageProxyCdn,
 ): string | null {
+  if (rawUrl.startsWith('/api/m/') || currentSrc.startsWith('/api/m/')) {
+    return nextOpaqueImageFallbackUrl(currentSrc.startsWith('/api/m/') ? currentSrc : rawUrl);
+  }
   if (rawUrl.startsWith('/api/manga/image-proxy')) {
     return nextServerMangaFallbackUrl(rawUrl, currentSrc, preferredCdn);
   }

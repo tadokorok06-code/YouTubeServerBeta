@@ -19,6 +19,7 @@ import type {
   PixivIllustDetail,
   PixivIllustItem,
   PixivSearchResponse,
+  PixivUserProfileResponse,
 } from '../types/invidious';
 import {
   IMAGE_PROXY_CDN_LIST,
@@ -94,6 +95,34 @@ export function PixivView({
   const [activePageIdx, setActivePageIdx] = useState(0);
   const [modalImgFailed, setModalImgFailed] = useState(false);
 
+  // Artist / Author Works Page State
+  const [activeAuthor, setActiveAuthor] = useState<{ id: string; name: string } | null>(null);
+  const [authorProfile, setAuthorProfile] = useState<PixivUserProfileResponse['user'] | null>(null);
+
+  const openArtistWorks = async (userId: string, userName: string, p = 1) => {
+    setSelectedDetail(null);
+    setActiveAuthor({ id: userId, name: userName });
+    setPage(p);
+    setLoading(true);
+    setError(null);
+    setBrokenImages({});
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    try {
+      const qs = new URLSearchParams({ page: String(p) });
+      if (userName) qs.set('name', userName);
+      const res = await probeApi<PixivUserProfileResponse>(
+        `/api/pixiv/user/${encodeURIComponent(userId || userName)}?${qs.toString()}`,
+      );
+      setAuthorProfile(res.data.user);
+      setItems((res.data.items || []).filter((it) => isValidImageUrl(it.thumbUrl)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '作者ページの読み込みに失敗しました');
+      setItems([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (externalSearchQuery.trim()) {
       setQueryInput(externalSearchQuery);
@@ -135,6 +164,10 @@ export function PixivView({
   };
 
   useEffect(() => {
+    if (activeAuthor) {
+      void openArtistWorks(activeAuthor.id, activeAuthor.name, page);
+      return;
+    }
     loadFeed(tab, activeQuery, ageMode, page);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, activeQuery, ageMode, page, settings.pixivR18Enabled]);
@@ -468,6 +501,54 @@ export function PixivView({
         </div>
       )}
 
+      {/* Artist Works Page Header */}
+      {activeAuthor && (
+        <section className="flex flex-col gap-3 rounded-2xl border border-[#0096fa]/30 bg-[#0096fa]/5 dark:bg-sky-950/20 p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              {authorProfile?.avatarUrl ? (
+                <img
+                  src={toDirectCdnImageUrl(authorProfile.avatarUrl, settings.imageProxyCdn)}
+                  alt={activeAuthor.name}
+                  referrerPolicy="no-referrer"
+                  className="h-12 w-12 rounded-full object-cover bg-zinc-200 dark:bg-zinc-800 shrink-0 ring-2 ring-[#0096fa]/40"
+                />
+              ) : (
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#0096fa] text-white font-bold shrink-0">
+                  {activeAuthor.name.charAt(0).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0">
+                <h2 className="text-base sm:text-lg font-extrabold text-[#0f0f0f] dark:text-white truncate">
+                  {authorProfile?.name || activeAuthor.name}
+                </h2>
+                <p className="text-xs text-[#606060] dark:text-[#aaaaaa] tabular-nums">
+                  作者の作品一覧 · {authorProfile?.totalWorks ?? items.length} 作品（ページ {page}）
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveAuthor(null);
+                setAuthorProfile(null);
+                setPage(1);
+                void loadFeed(tab, activeQuery, ageMode, 1);
+              }}
+              className="flex h-9 items-center gap-1 rounded-full bg-[#0f0f0f] dark:bg-white px-4 text-xs font-bold text-white dark:text-[#0f0f0f] hover:opacity-90 shrink-0"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              <span>ランキングに戻る</span>
+            </button>
+          </div>
+          {authorProfile?.bio && (
+            <p className="text-xs leading-relaxed text-[#52525b] dark:text-zinc-300 line-clamp-3">
+              {authorProfile.bio}
+            </p>
+          )}
+        </section>
+      )}
+
       {/* Grid Skeleton */}
       {loading && (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
@@ -588,7 +669,16 @@ export function PixivView({
                     {displayTitle}
                   </button>
                   <div className="flex items-center justify-between gap-1.5 text-[11px] text-[#606060] dark:text-[#aaaaaa]">
-                    <span className="truncate">{item.userName}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void openArtistWorks(item.userId, item.userName, 1);
+                      }}
+                      className="truncate hover:text-[#0096fa] hover:underline font-medium text-left"
+                    >
+                      {item.userName}
+                    </button>
                     {item.createDate && (
                       <span className="shrink-0 tabular-nums">{formatSafeDate(item.createDate)}</span>
                     )}
@@ -766,20 +856,24 @@ export function PixivView({
                 </div>
 
                 <div className="flex items-center justify-between gap-2 py-2 border-y border-zinc-100 dark:border-[#2a2a2a]">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => void openArtistWorks(selectedDetail.userId, selectedDetail.userName, 1)}
+                    className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-80 transition-opacity"
+                  >
                     <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#0096fa]/15 text-xs font-bold text-[#0096fa] shrink-0">
                       {selectedDetail.userName.charAt(0).toUpperCase()}
                     </div>
                     <div className="flex flex-col min-w-0">
-                      <span className="text-xs font-bold text-[#0f0f0f] dark:text-white truncate">
+                      <span className="text-xs font-bold text-[#0f0f0f] dark:text-white truncate hover:text-[#0096fa] hover:underline">
                         {selectedDetail.userName}
                       </span>
                       <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa] tabular-nums">
                         いいね {selectedDetail.likeCount.toLocaleString()} · 閲覧{' '}
-                        {(selectedDetail.viewCount || 0).toLocaleString()}
+                        {(selectedDetail.viewCount || 0).toLocaleString()} · 作者ページを開く
                       </span>
                     </div>
-                  </div>
+                  </button>
                 </div>
 
                 {detailLoading && (

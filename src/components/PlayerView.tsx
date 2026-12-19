@@ -87,7 +87,10 @@ import { translateTexts } from '../lib/translator';
 import { rankRelatedVideos, recordWatch } from '../lib/watchHistory';
 import {
   createBridgeHlsLoader,
+  createTurboHlsLoader,
+  raceHlsResolvers,
   resolveHlsStreamViaBridge,
+  resolveHlsTurboV2ViaBridge,
   supportsNativeHls,
 } from '../lib/youtubeHlsBridge';
 import { BackgroundPreplayPool, getVideoBufferedAhead } from '../lib/fastPlayback';
@@ -105,6 +108,7 @@ type StreamEngineMode =
   | 'sushi-hybrid'
   | 'mux'
   | 'hls'
+  | 'hls-v2'
   | 'progressive'
   | 'sync'
   | 'relay'
@@ -168,7 +172,7 @@ export function PlayerView({
   const [muxSeekOffsetSec, setMuxSeekOffsetSec] = useState(0);
   const [hlsFallbackToGen, setHlsFallbackToGen] = useState(false);
   const [bridgeHlsUrl, setBridgeHlsUrl] = useState('');
-  const [bridgeHlsMeta, setBridgeHlsMeta] = useState<{ clientKey: string; verified: boolean } | null>(null);
+  const [bridgeHlsMeta, setBridgeHlsMeta] = useState<{ clientKey: string; verified: boolean; engine?: string; maxHeight?: number } | null>(null);
   const [bridgeHlsProxyFallback, setBridgeHlsProxyFallback] = useState(false);
   const [loadingBridgeHls, setLoadingBridgeHls] = useState(false);
   const [showDownloadMenu, setShowDownloadMenu] = useState(false);
@@ -415,11 +419,16 @@ export function PlayerView({
     const browserIpPromise =
       optMode !== 'edu' ? resolveStreamsFromBrowserIp(id).catch(() => null) : Promise.resolve(null);
 
-    void resolveHlsStreamViaBridge(id, refresh)
+    void raceHlsResolvers(id, refresh)
       .then((res) => {
         if (res && activeVideoIdRef.current === id) {
           setBridgeHlsUrl(res.url);
-          setBridgeHlsMeta({ clientKey: res.clientKey, verified: res.verified });
+          setBridgeHlsMeta({
+            clientKey: res.clientKey,
+            verified: res.verified,
+            engine: res.engine,
+            maxHeight: res.maxHeight,
+          });
         }
       })
       .catch(() => {});
@@ -439,15 +448,20 @@ export function PlayerView({
     try {
       const vidPromise = fetchVideoCached(id, refresh);
 
-      const [sushiRes, fastRes, browserRes, vidResSettled, resolvedCfg] = await Promise.all([
-        sushiPromise,
-        fastResolvePromise,
-        browserIpPromise,
+      // Start playback ASAP: do NOT block on slow sushiPromise (5-engine scan) or browserIpPromise!
+      const [fastRes, vidResSettled, resolvedCfg] = await Promise.all([
+        Promise.race([
+          fastResolvePromise,
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 900)),
+        ]),
         vidPromise.then(
           (v) => ({ status: 'fulfilled' as const, value: v }),
           (reason) => ({ status: 'rejected' as const, reason }),
         ),
-        configPromise,
+        Promise.race([
+          configPromise,
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 400)),
+        ]),
       ]);
 
       void commentsPromise;
@@ -457,35 +471,11 @@ export function PlayerView({
       }
 
       let data = vidResSettled.value.data;
-
-      if (sushiRes?.eduEmbed?.classroomUrl?.includes('embed_config=')) {
-        setEduConfig(sushiRes.eduEmbed);
-      } else if (data.eduEmbed) {
+      if (data.eduEmbed) {
         setEduConfig(data.eduEmbed);
-      } else if (sushiRes?.eduEmbed) {
-        setEduConfig(sushiRes.eduEmbed);
       }
 
-      // Merge integrated stream engine results (外部API 1: Invidious / 外部API 2: Zernio / 外部API 3: AceThinker / 外部API 4: MuraTube)
-      if (
-        !data.directStreamAvailable &&
-        sushiRes &&
-        (sushiRes.formatStreams.length > 0 || sushiRes.adaptiveFormats.length > 0 || sushiRes.hlsProxyUrl)
-      ) {
-        data = {
-          ...data,
-          formatStreams: sushiRes.formatStreams.length ? sushiRes.formatStreams : data.formatStreams,
-          adaptiveFormats: sushiRes.adaptiveFormats.length ? sushiRes.adaptiveFormats : data.adaptiveFormats,
-          hlsProxyUrl: sushiRes.hlsProxyUrl || data.hlsProxyUrl,
-          googlevideoProxyUrl: sushiRes.serverProxyUrl || data.googlevideoProxyUrl,
-          directStreamAvailable: true,
-          streamErrorReason: undefined,
-          upstreamSource: `統合API (${sushiRes.activeSource})`,
-        };
-        setAutoFallbackNote(`統合API (${sushiRes.activeSource}) によりストリームを確保しました`);
-      }
-
-      // Merge fastest direct stream found from fast-resolve or browser IP if primary video payload didn't carry it
+      // Merge fastest direct stream found from fast-resolve if primary video payload didn't carry it
       if (!data.directStreamAvailable && fastRes?.directStreamAvailable) {
         data = {
           ...data,
@@ -499,29 +489,58 @@ export function PlayerView({
         };
       }
 
-      if (!data.directStreamAvailable && browserRes && (browserRes.formatStreams.length > 0 || browserRes.adaptiveFormats.length > 0 || browserRes.hlsManifestUrl)) {
-        void syncResolvedStreamsToServer(id, browserRes);
-        data = {
-          ...data,
-          formatStreams: browserRes.formatStreams,
-          adaptiveFormats: browserRes.adaptiveFormats,
-          hlsManifestUrl: browserRes.hlsManifestUrl || data.hlsManifestUrl,
-          hlsProxyUrl: browserRes.hlsProxyUrl || data.hlsProxyUrl,
-          directStreamAvailable: true,
-          streamErrorReason: undefined,
-          upstreamSource: browserRes.sourceHost,
-        };
-        setAutoFallbackNote(`ブラウザ回線から高速直結 (${browserRes.sourceHost}) に成功しました`);
-      }
-
       setVideo(data);
-      applyResolvedTracks(
-        data,
-        Boolean(browserRes && !vidResSettled.value.data.directStreamAvailable),
-        resolvedCfg,
-        optMode,
-        manualQuality,
-      );
+      applyResolvedTracks(data, false, resolvedCfg, optMode, manualQuality);
+      setLoading(false);
+
+      // Merge slower background resolvers (sushiPromise & browserIpPromise) non-blockingly if needed
+      void sushiPromise.then((sushiRes) => {
+        if (!sushiRes || activeVideoIdRef.current !== id) return;
+        if (sushiRes.eduEmbed?.classroomUrl?.includes('embed_config=')) {
+          setEduConfig(sushiRes.eduEmbed);
+        }
+        if (
+          !data.directStreamAvailable &&
+          (sushiRes.formatStreams.length > 0 || sushiRes.adaptiveFormats.length > 0 || sushiRes.hlsProxyUrl)
+        ) {
+          const merged: VideoResponse = {
+            ...data,
+            formatStreams: sushiRes.formatStreams.length ? sushiRes.formatStreams : data.formatStreams,
+            adaptiveFormats: sushiRes.adaptiveFormats.length ? sushiRes.adaptiveFormats : data.adaptiveFormats,
+            hlsProxyUrl: sushiRes.hlsProxyUrl || data.hlsProxyUrl,
+            googlevideoProxyUrl: sushiRes.serverProxyUrl || data.googlevideoProxyUrl,
+            directStreamAvailable: true,
+            streamErrorReason: undefined,
+            upstreamSource: `統合API (${sushiRes.activeSource})`,
+          };
+          data = merged;
+          setVideo(merged);
+          applyResolvedTracks(merged, false, resolvedCfg, optMode, manualQuality);
+        }
+      });
+
+      void browserIpPromise.then((browserRes) => {
+        if (!browserRes || activeVideoIdRef.current !== id) return;
+        if (
+          !data.directStreamAvailable &&
+          (browserRes.formatStreams.length > 0 || browserRes.adaptiveFormats.length > 0 || browserRes.hlsManifestUrl)
+        ) {
+          void syncResolvedStreamsToServer(id, browserRes);
+          const merged: VideoResponse = {
+            ...data,
+            formatStreams: browserRes.formatStreams,
+            adaptiveFormats: browserRes.adaptiveFormats,
+            hlsManifestUrl: browserRes.hlsManifestUrl || data.hlsManifestUrl,
+            hlsProxyUrl: browserRes.hlsProxyUrl || data.hlsProxyUrl,
+            directStreamAvailable: true,
+            streamErrorReason: undefined,
+            upstreamSource: browserRes.sourceHost,
+          };
+          data = merged;
+          setVideo(merged);
+          applyResolvedTracks(merged, true, resolvedCfg, optMode, manualQuality);
+        }
+      });
 
       if (!data.recommendedVideos || data.recommendedVideos.length === 0) {
         probeApi<SearchVideoItem[]>('/api/v1/trending?type=4K&region=JP')
@@ -888,7 +907,7 @@ export function PlayerView({
   const activeVideoSrc = useMemo(() => {
     if (
       typeof selectedServerNum !== 'number' &&
-      engineMode === 'hls' &&
+      (engineMode === 'hls' || engineMode === 'hls-v2') &&
       !hlsFallbackToGen &&
       bridgeHlsUrl
     ) {
@@ -924,7 +943,7 @@ export function PlayerView({
       const tParam = muxSeekOffsetSec > 0 ? `&t=${muxSeekOffsetSec}` : '';
       return `/api/v1/stream/mux?id=${encodeURIComponent(video.videoId)}&v=${encodeURIComponent(selectedVideoItag)}&a=${encodeURIComponent(selectedAudioItag)}${tParam}`;
     }
-    if (engineMode === 'hls') {
+    if (engineMode === 'hls' || engineMode === 'hls-v2') {
       if (!hlsFallbackToGen && bridgeHlsUrl) {
         return bridgeHlsProxyFallback
           ? `/api/v1/stream/hls-proxy?url=${encodeURIComponent(bridgeHlsUrl)}`
@@ -1065,7 +1084,7 @@ export function PlayerView({
     }
 
     if (
-      engineMode === 'hls' &&
+      (engineMode === 'hls' || engineMode === 'hls-v2') &&
       !hlsFallbackToGen &&
       !bridgeHlsProxyFallback &&
       bridgeHlsUrl &&
@@ -1239,6 +1258,7 @@ export function PlayerView({
     const vEl = videoRef.current;
     const isHlsPlay =
       engineMode === 'hls' ||
+      engineMode === 'hls-v2' ||
       (engineMode === 'safe-relay' && !safeRelayData?.methodB.streamUrl && Boolean(safeRelayData?.methodB.hlsUrl));
     if (!vEl || !isHlsPlay || !activeVideoSrc) return;
 
@@ -1254,21 +1274,26 @@ export function PlayerView({
       });
     } else if (Hls.isSupported()) {
       const isDirectBridgeHls = Boolean(bridgeHlsUrl) && activeVideoSrc === bridgeHlsUrl;
+      const useTurboLoader = isDirectBridgeHls && (engineMode === 'hls-v2' || bridgeHlsMeta?.engine === 'hls-v2');
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
-        maxBufferLength: 10,
-        maxMaxBufferLength: 40,
+        capLevelToPlayerSize: false,
+        maxBufferLength: useTurboLoader ? 18 : 12,
+        maxMaxBufferLength: useTurboLoader ? 50 : 40,
+        maxBufferSize: useTurboLoader ? 42 * 1024 * 1024 : 28 * 1024 * 1024,
         backBufferLength: 24,
         maxBufferHole: 0.6,
         highBufferWatchdogPeriod: 2,
         nudgeMaxRetry: 8,
         startFragPrefetch: true,
-        abrEwmaDefaultEstimate: 4_500_000,
-        fragLoadingMaxRetry: 6,
+        abrEwmaDefaultEstimate: useTurboLoader ? 9_000_000 : 5_000_000,
+        fragLoadingMaxRetry: 5,
         manifestLoadingMaxRetry: 4,
         levelLoadingMaxRetry: 4,
-        ...(isDirectBridgeHls ? { loader: createBridgeHlsLoader() } : {}),
+        ...(isDirectBridgeHls
+          ? { loader: useTurboLoader ? createTurboHlsLoader() : createBridgeHlsLoader() }
+          : {}),
       });
       hlsRef.current = hls;
       let recoveredMediaOnce = false;
@@ -1656,7 +1681,7 @@ export function PlayerView({
     }
   };
 
-  const handleActivateBridgeHls = async () => {
+  const handleActivateBridgeHls = async (preferMode: 'race' | 'v2' = 'race') => {
     const targetId = video?.videoId || videoId;
     setLoadingBridgeHls(true);
     setStreamError(null);
@@ -1664,24 +1689,42 @@ export function PlayerView({
     setHlsFallbackToGen(false);
     setBridgeHlsProxyFallback(false);
     try {
-      const hlsRes = await resolveHlsStreamViaBridge(targetId, Boolean(bridgeHlsUrl));
+      const hlsRes =
+        preferMode === 'v2'
+          ? await resolveHlsTurboV2ViaBridge(targetId, Boolean(bridgeHlsUrl))
+          : await raceHlsResolvers(targetId, Boolean(bridgeHlsUrl));
       if (activeVideoIdRef.current !== targetId) return;
       if (hlsRes?.url) {
         setBridgeHlsUrl(hlsRes.url);
-        setBridgeHlsMeta({ clientKey: hlsRes.clientKey, verified: hlsRes.verified });
+        setBridgeHlsMeta({
+          clientKey: hlsRes.clientKey,
+          verified: hlsRes.verified,
+          engine: hlsRes.engine,
+          maxHeight: hlsRes.maxHeight,
+        });
+        const label = hlsRes.engine === 'hls-v2' ? '改良版HLS v2' : '標準HLS';
+        const qLabel = hlsRes.maxHeight ? ` · 最大${hlsRes.maxHeight}p` : '';
         setAutoFallbackNote(
-          `HLS再生 (${hlsRes.clientKey} · no-referrer${hlsRes.verified ? ' · 疎通検証済み' : ''}) で再生中`,
+          `${label} (${hlsRes.clientKey}${qLabel} · ${hlsRes.latencyMs}ms · 自動フォールバック有効) で再生中`,
         );
-        setEngineMode('hls');
-      } else if (
-        video &&
-        (video.hlsProxyUrl || video.adaptiveFormats.length > 0 || video.formatStreams.length > 0)
-      ) {
-        setAutoFallbackNote('サーバーHLS経路で再生中');
-        setEngineMode('hls');
+        setEngineMode(preferMode === 'v2' || hlsRes.engine === 'hls-v2' ? 'hls-v2' : 'hls');
       } else {
-        setAutoFallbackNote('HLS取得不可のため Edu再生へ切替しました');
-        setEngineMode('edu-classroom');
+        const legacyRes = await resolveHlsStreamViaBridge(targetId, true).catch(() => null);
+        if (legacyRes?.url && activeVideoIdRef.current === targetId) {
+          setBridgeHlsUrl(legacyRes.url);
+          setBridgeHlsMeta({ clientKey: legacyRes.clientKey, verified: legacyRes.verified, engine: 'hls-v1' });
+          setAutoFallbackNote(`標準HLSフォールバック (${legacyRes.clientKey}) で再生中`);
+          setEngineMode('hls');
+        } else if (
+          video &&
+          (video.hlsProxyUrl || video.adaptiveFormats.length > 0 || video.formatStreams.length > 0)
+        ) {
+          setAutoFallbackNote('サーバーHLS経路へ自動フォールバックして再生中');
+          setEngineMode('hls');
+        } else {
+          setAutoFallbackNote('HLS取得不可のため Edu再生へ切替しました');
+          setEngineMode('edu-classroom');
+        }
       }
     } catch {
       if (
@@ -2256,7 +2299,9 @@ export function PlayerView({
                 </button>
                 <button
                   type="button"
-                  onClick={handleActivateBridgeHls}
+                  onClick={() => {
+                    void handleActivateBridgeHls('race');
+                  }}
                   disabled={loadingBridgeHls}
                   className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3 font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
                     !isEduMode && engineMode === 'hls'
@@ -2265,7 +2310,22 @@ export function PlayerView({
                   }`}
                 >
                   <Film className="h-3.5 w-3.5 shrink-0" />
-                  <span>{loadingBridgeHls ? 'HLS取得中...' : 'HLS再生'}</span>
+                  <span>{loadingBridgeHls ? 'HLS取得中...' : 'HLS (並列自動)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleActivateBridgeHls('v2');
+                  }}
+                  disabled={loadingBridgeHls}
+                  className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3 font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                    !isEduMode && engineMode === 'hls-v2'
+                      ? 'bg-[#ff0033] text-white'
+                      : 'bg-white dark:bg-[#232329] text-[#0f0f0f] dark:text-[#e5e5e5] border border-zinc-200 dark:border-[#32323a] hover:bg-zinc-100 dark:hover:bg-[#2d2d34]'
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5 shrink-0" />
+                  <span>HLS v2 (超高速高画質)</span>
                 </button>
                 <button
                   type="button"
@@ -2419,7 +2479,8 @@ export function PlayerView({
                       [
                         { id: 'googlevideo' as const, label: 'Googlevideo MP4' },
                         { id: 'mux' as const, label: '4K結合' },
-                        { id: 'hls' as const, label: 'HLS' },
+                        { id: 'hls' as const, label: 'HLS (並列自動)' },
+                        { id: 'hls-v2' as const, label: 'HLS v2 (超高速高画質)' },
                         { id: 'progressive' as const, label: '標準MP4' },
                         { id: 'sync' as const, label: '4K同期' },
                         { id: 'edu-workspace' as const, label: 'NoCookie' },
@@ -2438,7 +2499,11 @@ export function PlayerView({
                             }
                           }
                           if (eng.id === 'hls') {
-                            void handleActivateBridgeHls();
+                            void handleActivateBridgeHls('race');
+                            return;
+                          }
+                          if (eng.id === 'hls-v2') {
+                            void handleActivateBridgeHls('v2');
                             return;
                           }
                           setEngineMode(eng.id);

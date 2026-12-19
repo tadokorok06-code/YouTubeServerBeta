@@ -241,11 +241,13 @@ export function NiconicoView({
 
     setBuffering(true);
     setDetailError(null);
+    let retriedOnce = false;
     attachRef.current = attachFastHlsVideo({
       video: videoRef.current,
       src: detail.hlsProxyUrl,
       isHls: true,
-      minBufferTriggerSeconds: 1.5,
+      minBufferTriggerSeconds: 0.45,
+      stallTimeoutMs: 7500,
       autoPlay: true,
       onHlsInstance: (hls) => {
         hlsRef.current = hls;
@@ -253,6 +255,25 @@ export function NiconicoView({
       onAutoMuted: () => setAutoMuted(true),
       onInstantStarted: () => setBuffering(false),
       onFatalError: (msg) => {
+        if (!retriedOnce && detail?.id) {
+          retriedOnce = true;
+          void probeApi<{ ok: boolean; detail: NiconicoWatchDetail }>(
+            `/api/niconico/watch/${encodeURIComponent(detail.id)}?refresh=1`,
+          )
+            .then((r) => {
+              if (r.data?.detail?.hlsProxyUrl && videoRef.current) {
+                setDetail(r.data.detail);
+              } else {
+                setBuffering(false);
+                setDetailError(`HLS再生エラー: ${msg}`);
+              }
+            })
+            .catch(() => {
+              setBuffering(false);
+              setDetailError(`HLS再生エラー: ${msg}`);
+            });
+          return;
+        }
         setBuffering(false);
         setDetailError(`HLS再生エラー: ${msg}`);
       },

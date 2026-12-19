@@ -23,7 +23,7 @@ import type {
   XRankingResponse,
   XRankingVideoItem,
 } from '../types/invidious';
-import { probeApi } from '../lib/api';
+import { nextOpaqueImageFallbackUrl, probeApi } from '../lib/api';
 import {
   attachFastHlsVideo,
   BackgroundPreplayPool,
@@ -74,7 +74,7 @@ export function XRankingView() {
     setError(null);
     try {
       const res = await probeApi<XRankingResponse>(
-        `/api/x-ranking/list?period=${encodeURIComponent(p)}&page=${pg}`,
+        `/api/meta/xranking?period=${encodeURIComponent(p)}&page=${pg}`,
       );
       setData(res.data);
     } catch (err) {
@@ -119,11 +119,16 @@ export function XRankingView() {
 
     setBuffering(true);
     setPlayerError(null);
+    const mp4Fallback = selectedItem.mp4ProxyUrl
+      ? [selectedItem.mp4ProxyUrl.includes('?') ? `${selectedItem.mp4ProxyUrl}&type=mp4` : `${selectedItem.mp4ProxyUrl}?type=mp4`]
+      : [];
     attachRef.current = attachFastHlsVideo({
       video: videoRef.current,
       src: selectedItem.hlsUrl,
       isHls: true,
-      minBufferTriggerSeconds: 1.4,
+      fallbackUrls: mp4Fallback,
+      minBufferTriggerSeconds: 0.4,
+      stallTimeoutMs: 6500,
       autoPlay: true,
       onHlsInstance: (hls) => {
         hlsRef.current = hls;
@@ -132,7 +137,7 @@ export function XRankingView() {
       onInstantStarted: () => setBuffering(false),
       onFatalError: (msg) => {
         setBuffering(false);
-        setPlayerError(`HLS再生エラー: ${msg}`);
+        setPlayerError(`再生エラー: ${msg}`);
       },
     });
 
@@ -445,6 +450,12 @@ export function XRankingView() {
                     referrerPolicy="no-referrer"
                     onError={(e) => {
                       const img = e.currentTarget;
+                      const curSrc = img.getAttribute('src') || img.src;
+                      const next = nextOpaqueImageFallbackUrl(curSrc);
+                      if (next) {
+                        img.src = next;
+                        return;
+                      }
                       if (img.dataset.fallbackApplied === '1') return;
                       img.dataset.fallbackApplied = '1';
                       img.src = fallbackSrc;

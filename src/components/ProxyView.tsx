@@ -352,6 +352,26 @@ export function ProxyView({ externalQuery, onClearExternalQuery }: ProxyViewProp
     };
   }, []);
 
+  // Listen for link/form navigation messages sent from proxied iframes so every link is clickable
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data;
+      if (!data || typeof data !== 'object') return;
+      if (data.type === 'SUSHI_PROXY_NAV' && typeof data.url === 'string' && /^https?:\/\//i.test(data.url)) {
+        const targetId = activeTab?.id;
+        if (!targetId) return;
+        void navigateTabToUrl(targetId, data.url, activeTab?.engineMode === 'clean' ? 'clean' : 'direct');
+      } else if (data.type === 'SUSHI_PROXY_TITLE' && typeof data.title === 'string' && data.title.trim()) {
+        const targetId = activeTab?.id;
+        if (!targetId) return;
+        const cleanTitle = data.title.trim().slice(0, 80);
+        updateTab(targetId, (p) => ({ ...p, title: cleanTitle }));
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  });
+
   // Sync omnibox value on tab switch
   useEffect(() => {
     if (!activeTab) return;
@@ -1447,7 +1467,16 @@ export function ProxyView({ externalQuery, onClearExternalQuery }: ProxyViewProp
                   {activeSearchData.results.map((item: ProxySearchResult, idx: number) => (
                     <div
                       key={`${item.url}-${idx}`}
-                      className="flex flex-col gap-1.5 rounded-xl border border-zinc-200 dark:border-[#202636] bg-white dark:bg-[#141924] p-4 hover:border-[#ef4444]/40 transition-colors"
+                      role="link"
+                      tabIndex={0}
+                      onClick={() => void navigateTabToUrl(activeTab.id, item.url)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          void navigateTabToUrl(activeTab.id, item.url);
+                        }
+                      }}
+                      className="flex cursor-pointer flex-col gap-1.5 rounded-xl border border-zinc-200 dark:border-[#202636] bg-white dark:bg-[#141924] p-4 hover:border-[#ef4444]/60 hover:bg-zinc-50/70 dark:hover:bg-[#181f2d] transition-colors"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0 text-[11px] text-[#64748b] dark:text-[#94a3b8]">
@@ -1464,20 +1493,19 @@ export function ProxyView({ externalQuery, onClearExternalQuery }: ProxyViewProp
                         </div>
                         <button
                           type="button"
-                          onClick={() => handleSmartSubmit(item.url, undefined, true)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSmartSubmit(item.url, undefined, true);
+                          }}
                           className="shrink-0 text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline whitespace-nowrap"
                         >
                           新規タブ
                         </button>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => void navigateTabToUrl(activeTab.id, item.url)}
-                        className="text-left text-base font-bold text-[#1d4ed8] dark:text-[#60a5fa] hover:underline leading-snug"
-                      >
+                      <div className="text-left text-base font-bold text-[#1d4ed8] dark:text-[#60a5fa] hover:underline leading-snug">
                         {item.title}
-                      </button>
+                      </div>
 
                       {item.snippet && (
                         <p className="text-xs leading-relaxed text-[#475569] dark:text-[#cbd5e1] line-clamp-3">
@@ -1525,7 +1553,7 @@ export function ProxyView({ externalQuery, onClearExternalQuery }: ProxyViewProp
                 src={src}
                 title={tab.title || '寿司Proxy ビュー'}
                 referrerPolicy="no-referrer"
-                allow="fullscreen; autoplay; clipboard-read; clipboard-write"
+                allow="fullscreen; autoplay; clipboard-read; clipboard-write; gamepad"
                 onLoad={(e) => {
                   let resolvedTitle = tab.title;
                   try {

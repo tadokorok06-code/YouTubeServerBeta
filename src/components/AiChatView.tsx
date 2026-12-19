@@ -76,18 +76,20 @@ async function postProtectedAiTunnel(
   target: 'chat' | 'builder',
   payload: unknown,
 ): Promise<Response> {
-  try {
-    const encoded = encodeTunnelJson({ t: target, p: payload });
-    const res = await fetch('/api/proxy/tunnel?srv=2', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ d: encoded }),
-    });
-    if (res.status !== 404 && res.status !== 405) {
-      return res;
+  const encoded = encodeTunnelJson({ t: target, p: payload });
+  for (const endpoint of ['/api/t', '/api/proxy/tunnel']) {
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ d: encoded }),
+      });
+      if (res.status !== 404 && res.status !== 405) {
+        return res;
+      }
+    } catch {
+      // Try next tunnel endpoint
     }
-  } catch {
-    // Fallback to direct API route if tunnel encounters transport reset
   }
   return fetch(`/api/ai/${target}`, {
     method: 'POST',
@@ -1021,7 +1023,7 @@ function MarkdownBlocks({
   const segments = bodyContent.split(/(```[\w-]*\r?\n[\s\S]*?```|<svg\b[\s\S]*?<\/svg>|\$\$[\s\S]*?\$\$)/gi);
 
   return (
-    <div className="ai-prose flex flex-col gap-4 text-[15.5px] sm:text-[16px] leading-[1.82] text-[#18181b] dark:text-[#e4e4e7]">
+    <div className="ai-prose flex flex-col gap-3.5 text-[15px] sm:text-[16px] leading-[1.8] tracking-[-0.005em] text-[#1f1f1f] dark:text-[#e3e3e3] max-w-[74ch]">
       {segments.map((seg, sIdx) => {
         if (!seg) return null;
         const trimmedSeg = seg.trim();
@@ -1262,9 +1264,9 @@ function MarkdownBlocks({
 
           if (/^[-*•]\s+/.test(trimmed)) {
             blocks.push(
-              <div key={`ul-${i}`} className="flex items-start gap-2.5 pl-1">
-                <span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" />
-                <span className="flex-1 break-words">
+              <div key={`ul-${i}`} className="flex items-start gap-3 pl-1.5">
+                <span className="mt-[12px] h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400 dark:bg-zinc-500" />
+                <span className="flex-1 break-words leading-[1.78]">
                   {renderInlineFormatting(trimmed.replace(/^[-*•]\s+/, ''))}
                 </span>
               </div>,
@@ -1276,11 +1278,11 @@ function MarkdownBlocks({
           if (/^\d+\.\s+/.test(trimmed)) {
             const m = trimmed.match(/^(\d+)\.\s+(.*)$/);
             blocks.push(
-              <div key={`ol-${i}`} className="flex items-start gap-2.5 pl-0.5">
-                <span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-600/12 dark:bg-blue-500/20 font-mono text-[11px] font-bold text-blue-700 dark:text-sky-400 tabular-nums">
+              <div key={`ol-${i}`} className="flex items-start gap-3 pl-0.5">
+                <span className="mt-[3px] flex h-[22px] min-w-[22px] shrink-0 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-800/80 text-[12px] font-semibold text-zinc-700 dark:text-zinc-200 tabular-nums">
                   {m?.[1]}
                 </span>
-                <span className="flex-1 break-words">
+                <span className="flex-1 break-words leading-[1.78]">
                   {renderInlineFormatting(m?.[2] || trimmed)}
                 </span>
               </div>,
@@ -1290,7 +1292,7 @@ function MarkdownBlocks({
           }
 
           blocks.push(
-            <p key={`p-${i}`} className="break-words whitespace-pre-wrap">
+            <p key={`p-${i}`} className="break-words whitespace-pre-wrap leading-[1.8]">
               {renderInlineFormatting(line)}
             </p>,
           );
