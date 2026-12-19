@@ -89,7 +89,7 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
   const wheelLockUntilRef = useRef<number>(0);
 
   useEffect(() => {
-    bgPoolRef.current = new BackgroundPreplayPool(2);
+    bgPoolRef.current = new BackgroundPreplayPool(3);
     return () => {
       attachRef.current?.destroy();
       bgPoolRef.current?.dispose();
@@ -216,15 +216,28 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
         });
     }
 
-    const nextShort = items[currentIdx + 1];
-    if (nextShort && !metaById[nextShort.videoId]) {
-      fetchVideoCached(nextShort.videoId, false)
-        .then((res) => {
-          if (!cancelled && res.data) {
-            setMetaById((prev) => (prev[nextShort.videoId] ? prev : { ...prev, [nextShort.videoId]: res.data }));
-          }
-        })
-        .catch(() => {});
+    // Prefetch metadata and comments for the next 2 Shorts (+1 and +2) in parallel
+    for (const offset of [1, 2]) {
+      const nextShort = items[currentIdx + offset];
+      if (!nextShort) continue;
+      if (!metaById[nextShort.videoId]) {
+        fetchVideoCached(nextShort.videoId, false)
+          .then((res) => {
+            if (!cancelled && res.data) {
+              setMetaById((prev) => (prev[nextShort.videoId] ? prev : { ...prev, [nextShort.videoId]: res.data }));
+            }
+          })
+          .catch(() => {});
+      }
+      if (!commentsById[nextShort.videoId]) {
+        probeApi<CommentsResponse>(`/api/v1/comments/${encodeURIComponent(nextShort.videoId)}`)
+          .then((res) => {
+            if (!cancelled && res.data) {
+              setCommentsById((prev) => (prev[nextShort.videoId] ? prev : { ...prev, [nextShort.videoId]: res.data }));
+            }
+          })
+          .catch(() => {});
+      }
     }
 
     return () => {
@@ -243,6 +256,20 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
     setStreamFailed(false);
     setIsPaused(false);
     setProgressPct(0);
+
+    // Immediately preload next 2 Shorts (+1 and +2) in parallel so swiping is instantaneous
+    const upcoming = [items[currentIdx + 1], items[currentIdx + 2]].filter(Boolean);
+    for (const nextItem of upcoming) {
+      if (!nextItem) continue;
+      void resolveHlsOnly(nextItem.videoId).then((nextHls) => {
+        if (cancelled) return;
+        const nextLoader = nextHls.useBridgeLoader ? createTurboHlsLoader() : undefined;
+        bgPoolRef.current?.warm(nextItem.videoId, nextHls.url, true, nextLoader);
+        if (!nextHls.useBridgeLoader && nextHls.url.startsWith('/api/')) {
+          void fetch(nextHls.url, { signal: AbortSignal.timeout(8000) }).catch(() => {});
+        }
+      });
+    }
 
     const startPlayback = async () => {
       const hlsStream = await resolveHlsOnly(activeShort.videoId);
@@ -285,17 +312,6 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
           }
         },
       });
-
-      // Silently pre-warm upcoming N+1 and N+2 HLS manifests in background
-      const upcoming = [items[currentIdx + 1], items[currentIdx + 2]].filter(Boolean);
-      for (const nextItem of upcoming) {
-        if (!nextItem) continue;
-        void resolveHlsOnly(nextItem.videoId).then((nextHls) => {
-          if (cancelled) return;
-          const nextLoader = nextHls.useBridgeLoader ? createTurboHlsLoader() : undefined;
-          bgPoolRef.current?.warm(nextItem.videoId, nextHls.url, true, nextLoader);
-        });
-      }
     };
 
     void startPlayback();

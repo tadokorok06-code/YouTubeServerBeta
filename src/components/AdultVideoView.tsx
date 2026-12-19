@@ -246,18 +246,23 @@ export function AdultVideoView() {
 
     setBuffering(true);
     setDetailError(null);
+    const orderedQualities = [...(detail?.qualities || [])].sort((a, b) => {
+      // Prefer 720p first on fallback so slow school proxies play instantaneously
+      const score = (h: number) => (h === 720 ? 0 : h === 480 ? 1 : h === 1080 ? 2 : 3);
+      return score(a.height || 0) - score(b.height || 0);
+    });
     const fallbacks = [
+      ...orderedQualities.map((q) => q.hlsProxyUrl),
       detail?.hlsProxyUrl || '',
-      ...(detail?.qualities?.map((q) => q.hlsProxyUrl) || []),
-    ].filter((u) => Boolean(u) && u !== streamUrl);
+    ].filter((u, idx, arr) => Boolean(u) && u !== streamUrl && arr.indexOf(u) === idx);
     let retriedFresh = false;
     attachRef.current = attachFastHlsVideo({
       video: videoRef.current,
       src: streamUrl,
       isHls: true,
       fallbackUrls: fallbacks,
-      minBufferTriggerSeconds: 0.4,
-      stallTimeoutMs: 7500,
+      minBufferTriggerSeconds: 0.35,
+      stallTimeoutMs: 10_000,
       autoPlay: true,
       onHlsInstance: (hls) => {
         hlsInstanceRef.current = hls;
@@ -534,13 +539,23 @@ export function AdultVideoView() {
             {/* Video Stage + Info */}
             <div className="flex flex-col gap-3 min-w-0">
               <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
+                <video
+                  ref={videoRef}
+                  controls
+                  playsInline
+                  preload="auto"
+                  poster={detail?.thumbUrl || selectedItem.thumbUrl}
+                  onPlaying={() => setBuffering(false)}
+                  onWaiting={() => setBuffering(true)}
+                  className="h-full w-full object-contain bg-black"
+                />
                 {detailLoading ? (
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs text-zinc-300">
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 text-xs text-zinc-300">
                     <Loader2 className="h-6 w-6 animate-spin text-rose-500" />
                     <span>HLSマニフェストを高速解析中...</span>
                   </div>
                 ) : detailError ? (
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-white">
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/88 p-6 text-center text-white">
                     <p className="text-sm text-zinc-200">{detailError}</p>
                     <button
                       type="button"
@@ -550,25 +565,11 @@ export function AdultVideoView() {
                       再取得して再生
                     </button>
                   </div>
-                ) : (
-                  <>
-                    <video
-                      ref={videoRef}
-                      controls
-                      playsInline
-                      preload="auto"
-                      poster={detail?.thumbUrl || selectedItem.thumbUrl}
-                      onPlaying={() => setBuffering(false)}
-                      onWaiting={() => setBuffering(true)}
-                      className="h-full w-full object-contain bg-black"
-                    />
-                    {buffering && (
-                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
-                        <Loader2 className="h-7 w-7 animate-spin text-white/90" />
-                      </div>
-                    )}
-                  </>
-                )}
+                ) : buffering ? (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
+                    <Loader2 className="h-7 w-7 animate-spin text-white/90" />
+                  </div>
+                ) : null}
               </div>
 
               {/* Clean Metadata Row */}

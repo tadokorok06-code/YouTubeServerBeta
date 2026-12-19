@@ -918,7 +918,11 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                 ) : (
                   <img
                     key={`${readerDetail.pages[pageIdx]}-${settings.imageProxyCdn}-${pageRetryNonce[pageIdx] || 0}`}
-                    src={`${toServerProxiedImageUrl(readerDetail.pages[pageIdx], settings.imageProxyCdn)}${pageRetryNonce[pageIdx] ? `&_retry=${pageRetryNonce[pageIdx]}` : ''}`}
+                    src={(() => {
+                      const base = toServerProxiedImageUrl(readerDetail.pages[pageIdx], settings.imageProxyCdn);
+                      const n = pageRetryNonce[pageIdx];
+                      return n ? `${base}${base.includes('?') ? '&' : '?'}_retry=${n}` : base;
+                    })()}
                     alt={`${displayReaderTitle} - p.${pageIdx + 1}`}
                     referrerPolicy="no-referrer"
                     onError={(e) => {
@@ -1034,7 +1038,11 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                   ) : (
                     <img
                       key={`${src}-${idx}-${settings.imageProxyCdn}-${pageRetryNonce[idx] || 0}`}
-                      src={`${toServerProxiedImageUrl(src, settings.imageProxyCdn)}${pageRetryNonce[idx] ? `&_retry=${pageRetryNonce[idx]}` : ''}`}
+                      src={(() => {
+                        const base = toServerProxiedImageUrl(src, settings.imageProxyCdn);
+                        const n = pageRetryNonce[idx];
+                        return n ? `${base}${base.includes('?') ? '&' : '?'}_retry=${n}` : base;
+                      })()}
                       alt={`Page ${idx + 1}`}
                       loading="lazy"
                       referrerPolicy="no-referrer"

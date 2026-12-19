@@ -6883,19 +6883,21 @@ async function startServer(): Promise<void> {
           res.setHeader('Content-Type', ct);
           res.setHeader('Cache-Control', 'public, max-age=86400');
           res.setHeader('Access-Control-Allow-Origin', '*');
+          res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
           res.send(buf);
           return;
         }
       }
 
       // Server-side relay fallback if origin blocked direct fetch
-      for (const mode of ['wsrv', 'wp'] as const) {
+      for (const mode of ['wsrv', 'wp', 'ddg'] as const) {
         const hit = await tryRelay(mode);
         if (hit) {
           cacheSet(cacheKey, hit, 1_800_000, `opimg-fb-${mode}`);
           res.setHeader('Content-Type', hit.ct);
           res.setHeader('Cache-Control', 'public, max-age=86400');
           res.setHeader('Access-Control-Allow-Origin', '*');
+          res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
           res.send(hit.buf);
           return;
         }
@@ -6994,12 +6996,12 @@ async function startServer(): Promise<void> {
         return;
       }
       const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+      const lowerPath = targetUrl.pathname.toLowerCase();
       const looksLikeM3u8 =
         ct.includes('mpegurl') ||
-        targetUrl.pathname.toLowerCase().includes('.m3u8');
+        lowerPath.includes('.m3u8');
 
-      if (looksLikeM3u8) {
-        const text = await upstream.text();
+      const sendRewrittenPlaylist = (text: string) => {
         const rewritten = text
           .split('\n')
           .map((line) => {
@@ -7022,29 +7024,74 @@ async function startServer(): Promise<void> {
             }
           })
           .join('\n');
+        res.removeHeader('X-Content-Type-Options');
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         res.send(rewritten);
+      };
+
+      if (looksLikeM3u8) {
+        sendRewrittenPlaylist(await upstream.text());
         return;
       }
 
-      res.status(upstream.status);
-      if (ct) res.setHeader('Content-Type', ct);
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
-      const cl = upstream.headers.get('content-length');
-      const cr = upstream.headers.get('content-range');
-      if (cl) res.setHeader('Content-Length', cl);
-      if (cr) res.setHeader('Content-Range', cr);
       if (!upstream.body) {
-        res.end();
+        res.status(upstream.status).end();
         return;
       }
       const reader = upstream.body.getReader();
       res.on('close', () => {
         if (!res.writableEnded) reader.cancel().catch(() => {});
       });
+
+      const first = await reader.read();
+      if (first.done || !first.value) {
+        res.status(upstream.status).end();
+        return;
+      }
+      const firstBuf = Buffer.from(first.value);
+
+      // Peek for disguised HLS playlists
+      const headAscii = firstBuf.subarray(0, 16).toString('utf8').trimStart();
+      if (headAscii.startsWith('#EXTM3U')) {
+        const chunks: Buffer[] = [firstBuf];
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(Buffer.from(value));
+        }
+        sendRewrittenPlaylist(Buffer.concat(chunks).toString('utf8'));
+        return;
+      }
+
+      // Sniff real video segment MIME type (fixes MissAV/vidara disguising MPEG-TS as application/javascript)
+      let safeCt = ct;
+      const isTsBytes = firstBuf.length >= 1 && firstBuf[0] === 0x47 && (firstBuf.length < 189 || firstBuf[188] === 0x47);
+      const boxType = firstBuf.length >= 8 ? firstBuf.subarray(4, 8).toString('ascii') : '';
+      const isMp4Bytes = boxType === 'ftyp' || boxType === 'moof' || boxType === 'styp' || boxType === 'moov' || boxType === 'sidx';
+      const isWebmBytes = firstBuf.length >= 4 && firstBuf[0] === 0x1a && firstBuf[1] === 0x45 && firstBuf[2] === 0xdf && firstBuf[3] === 0xa3;
+      if (isTsBytes || (!isMp4Bytes && (lowerPath.endsWith('.ts') || ct.includes('javascript') || ct.includes('image/')))) {
+        if (isTsBytes || lowerPath.endsWith('.ts')) safeCt = 'video/mp2t';
+        else if (ct.includes('javascript')) safeCt = 'application/octet-stream';
+      } else if (isMp4Bytes || lowerPath.endsWith('.m4s') || lowerPath.endsWith('.mp4')) {
+        safeCt = 'video/mp4';
+      } else if (isWebmBytes || lowerPath.endsWith('.webm')) {
+        safeCt = 'video/webm';
+      }
+
+      res.status(upstream.status);
+      res.removeHeader('X-Content-Type-Options');
+      if (safeCt) res.setHeader('Content-Type', safeCt);
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+      const cl = upstream.headers.get('content-length');
+      const cr = upstream.headers.get('content-range');
+      if (cl) res.setHeader('Content-Length', cl);
+      if (cr) res.setHeader('Content-Range', cr);
+      if (!res.writableEnded) res.write(firstBuf);
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -13290,7 +13337,7 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      // Populate related manga items shown after finishing reading
+      // Populate related manga items shown after finishing reading (capped so Safari never times out)
       let relatedItems: MangaItem[] = [];
       try {
         const keyword =
@@ -13303,18 +13350,26 @@ async function startServer(): Promise<void> {
             : inferredSource === 'doujinsmart'
               ? fetchDoujinSmartList
               : fetchRawMangaList;
-        const [byTag, latestPool] = await Promise.all([
-          keyword ? fetcher(keyword, 1).catch(() => []) : Promise.resolve([]),
-          fetcher('', 1).catch(() => []),
+        const relatedPromise = (async () => {
+          const [byTag, latestPool] = await Promise.all([
+            keyword ? fetcher(keyword, 1).catch(() => []) : Promise.resolve([]),
+            fetcher('', 1).catch(() => []),
+          ]);
+          const seenRel = new Set<string>([detail!.id, detail!.url]);
+          const outList: MangaItem[] = [];
+          for (const cand of [...byTag, ...latestPool]) {
+            if (!cand || seenRel.has(cand.id) || seenRel.has(cand.url)) continue;
+            seenRel.add(cand.id);
+            seenRel.add(cand.url);
+            outList.push(cand);
+            if (outList.length >= 12) break;
+          }
+          return outList;
+        })();
+        relatedItems = await Promise.race([
+          relatedPromise,
+          new Promise<MangaItem[]>((resolve) => setTimeout(() => resolve([]), 2200)),
         ]);
-        const seenRel = new Set<string>([detail.id, detail.url]);
-        for (const cand of [...byTag, ...latestPool]) {
-          if (!cand || seenRel.has(cand.id) || seenRel.has(cand.url)) continue;
-          seenRel.add(cand.id);
-          seenRel.add(cand.url);
-          relatedItems.push(cand);
-          if (relatedItems.length >= 12) break;
-        }
       } catch {
         relatedItems = [];
       }
@@ -13585,7 +13640,7 @@ async function startServer(): Promise<void> {
     }
 
     const isAdTracker = (u: string) =>
-      /doubleclick|googlesyndication|adservice|amazon-adsystem|criteo|taboola|outbrain|pagead|googletagmanager|google-analytics/i.test(u);
+      /doubleclick|googlesyndication|adservice|amazon-adsystem|criteo|taboola|outbrain|pagead|googletagmanager|google-analytics|cloudflareinsights\.com/i.test(u);
 
     let cleaned = rawHtml
       .replace(/<base\b[^>]*>/gi, '')
@@ -13617,6 +13672,7 @@ async function startServer(): Promise<void> {
             }
             const cleanAttrs = rawAttrs
               .replace(/\bintegrity\s*=\s*(["'])[^"']*\1/gi, '')
+              .replace(/\bcrossorigin(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
               .replace(/\bnonce\s*=\s*(["'])[^"']*\1/gi, '')
               .replace(/\bsrc\s*=\s*(["'])[^"']*\1/i, `src="/api/proxy/asset?srv=${serverNum}&allowJs=1&url=${encodeURIComponent(abs)}"`);
             return `<script${cleanAttrs}></script>`;
@@ -13907,9 +13963,20 @@ async function startServer(): Promise<void> {
   var BASE=${JSON.stringify(pageUrl)},SRV=${serverNum};
   function rw(u,allowJs,nav){
     try{
+      if(u&&typeof URL!=='undefined'&&u instanceof URL)u=u.href;
       if(!u||typeof u!=='string')return u;
       if(u.indexOf('/api/proxy/')===0||u.indexOf('data:')===0||u.indexOf('blob:')===0||u.indexOf('about:')===0)return u;
       var abs=new URL(u,BASE);
+      if(abs.origin===window.location.origin){
+        if(abs.pathname.indexOf('/api/proxy/')===0){
+          var stripped=abs.pathname.replace(/^\\/api\\/proxy\\//,'');
+          if(stripped&&stripped.indexOf('render')!==0&&stripped.indexOf('asset')!==0&&stripped.indexOf('media')!==0&&stripped.indexOf('submit')!==0){
+            abs=new URL(stripped+abs.search+abs.hash,BASE);
+          }else{return u;}
+        }else if(abs.pathname.indexOf('/api/')!==0&&abs.pathname.indexOf('/uv/')!==0){
+          abs=new URL(abs.pathname.replace(/^\\//,'')+abs.search+abs.hash,BASE);
+        }else{return u;}
+      }
       if(abs.protocol!=='http:'&&abs.protocol!=='https:')return u;
       if(nav)return '/api/proxy/render?srv='+SRV+'&mode=interactive&url='+encodeURIComponent(abs.href);
       return '/api/proxy/asset?srv='+SRV+(allowJs?'&allowJs=1':'')+'&url='+encodeURIComponent(abs.href);
@@ -13920,10 +13987,22 @@ async function startServer(): Promise<void> {
     window.fetch=function(input,init){
       try{
         if(typeof input==='string')input=rw(input,true,false);
+        else if(typeof URL!=='undefined'&&input instanceof URL)input=rw(input.href,true,false);
         else if(input&&input.url){var nu=rw(input.url,true,false);if(nu!==input.url)input=new Request(nu,input);}
       }catch(e){}
       return oFetch.call(this,input,init);
     };
+  }
+  var oWorker=window.Worker;
+  if(oWorker){
+    window.Worker=function(u,opts){
+      try{
+        var s=(typeof URL!=='undefined'&&u instanceof URL)?u.href:u;
+        if(typeof s==='string'&&s.indexOf('blob:')!==0&&s.indexOf('data:')!==0){u=rw(s,true,false);}
+      }catch(e){}
+      return new oWorker(u,opts);
+    };
+    window.Worker.prototype=oWorker.prototype;
   }
   var oImgSrcDesc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');
   if(oImgSrcDesc&&oImgSrcDesc.set){
@@ -13940,7 +14019,8 @@ async function startServer(): Promise<void> {
   var oOpen=XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open=function(m,u){
     var args=[].slice.call(arguments);
-    if(typeof u==='string')args[1]=rw(u,true,false);
+    if(typeof URL!=='undefined'&&u instanceof URL)args[1]=rw(u.href,true,false);
+    else if(typeof u==='string')args[1]=rw(u,true,false);
     return oOpen.apply(this,args);
   };
   var oWinOpen=window.open;
@@ -13958,6 +14038,10 @@ async function startServer(): Promise<void> {
         for(var j=0;j<nodes.length;j++){
           var el=nodes[j];
           if(!el||el.nodeType!==1)continue;
+          if(el.tagName==='SCRIPT'){
+            if(el.hasAttribute('integrity'))el.removeAttribute('integrity');
+            if(el.hasAttribute('crossorigin'))el.removeAttribute('crossorigin');
+          }
           var s=el.getAttribute&&el.getAttribute('src');
           if(s&&s.indexOf('/api/proxy/')!==0){
             var tag=el.tagName;
@@ -14209,7 +14293,7 @@ async function startServer(): Promise<void> {
       };
 
       const offsetNum = (page - 1) * 10;
-      const [ddgRes, yahooRes] = await Promise.allSettled([
+      const [ddgRes, yahooRes, bingRes, braveRes] = await Promise.allSettled([
         proxiedFetch('https://html.duckduckgo.com/html/', {
           method: 'POST',
           headers: {
@@ -14218,11 +14302,19 @@ async function startServer(): Promise<void> {
             'Content-Type': 'application/x-www-form-urlencoded',
           },
           body: new URLSearchParams({ q, kl: 'jp-jp', ...(offsetNum > 0 ? { s: String(offsetNum), dc: String(offsetNum + 1) } : {}) }).toString(),
-          signal: AbortSignal.timeout(2600),
+          signal: AbortSignal.timeout(4500),
         }),
         proxiedFetch(`https://search.yahoo.co.jp/search?p=${encodeURIComponent(q)}&b=${offsetNum + 1}&ei=UTF-8`, {
           headers: getStealthProxyHeaders(serverNumber, `https://search.yahoo.co.jp/search?p=${encodeURIComponent(q)}`, 'https://www.yahoo.co.jp/'),
-          signal: AbortSignal.timeout(3500),
+          signal: AbortSignal.timeout(5000),
+        }),
+        proxiedFetch(`https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=ja&cc=JP&first=${offsetNum + 1}`, {
+          headers: getStealthProxyHeaders(serverNumber, `https://www.bing.com/search?q=${encodeURIComponent(q)}`, 'https://www.bing.com/'),
+          signal: AbortSignal.timeout(4500),
+        }),
+        proxiedFetch(`https://search.brave.com/search?q=${encodeURIComponent(q)}&country=jp&offset=${page - 1}`, {
+          headers: getStealthProxyHeaders(serverNumber, `https://search.brave.com/search?q=${encodeURIComponent(q)}`, 'https://search.brave.com/'),
+          signal: AbortSignal.timeout(4500),
         }),
       ]);
 
@@ -14273,14 +14365,63 @@ async function startServer(): Promise<void> {
             // ignore JSON error
           }
         }
+        if (results.length < 4) {
+          const cards = yHtml.split(/<div[^>]+class="[^"]*sw-Card\b[^"]*"/i).slice(1);
+          for (const card of cards) {
+            const am = card.match(/<a[^>]+href="(https?:\/\/(?!.*search\.yahoo\.co\.jp)[^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+            if (!am) continue;
+            const sn = card.match(/<p[^>]*class="[^"]*sw-Card__summary[^"]*"[^>]*>([\s\S]*?)<\/p>/i);
+            pushResult(am[2], decodeHtmlEntitiesDeep(am[1]), sn?.[1] || '', decodeHtmlEntitiesDeep(am[1]));
+            if (results.length >= 20) break;
+          }
+        }
+      };
+
+      const consumeBing = async () => {
+        if (bingRes.status !== 'fulfilled' || !bingRes.value.ok) return;
+        const buf = Buffer.from(await bingRes.value.arrayBuffer());
+        const { text: bHtml } = decodeBufferTextSafe(buf, bingRes.value.headers.get('content-type') || 'text/html; charset=utf-8');
+        const blocks = bHtml.split(/<li[^>]+class="[^"]*\bb_algo\b[^"]*"/i).slice(1);
+        for (const blk of blocks) {
+          const am = blk.match(/<h2[^>]*>\s*<a[^>]+href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+          if (!am) continue;
+          const href = decodeHtmlEntitiesDeep(am[1]);
+          if (/bing\.com\/ck\/a/i.test(href)) continue;
+          const sn = blk.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+          pushResult(am[2], href, sn?.[1] || '', href);
+          if (results.length >= 20) break;
+        }
+      };
+
+      const consumeBrave = async () => {
+        if (braveRes.status !== 'fulfilled' || !braveRes.value.ok) return;
+        const buf = Buffer.from(await braveRes.value.arrayBuffer());
+        const { text: brHtml } = decodeBufferTextSafe(buf, braveRes.value.headers.get('content-type') || 'text/html; charset=utf-8');
+        const blocks = brHtml.split(/data-type="web"/i).slice(1);
+        for (const blk of blocks) {
+          const am = blk.match(/<a[^>]+href="(https?:\/\/(?!search\.brave\.com)[^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+          if (!am) continue;
+          const sn = blk.match(/class="[^"]*snippet-description[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+          pushResult(am[2], decodeHtmlEntitiesDeep(am[1]), sn?.[1] || '', decodeHtmlEntitiesDeep(am[1]));
+          if (results.length >= 20) break;
+        }
       };
 
       if (engine === 'yahoo') {
         await consumeYahoo();
         if (results.length < 6) await consumeDdg();
+        if (results.length < 6) await consumeBing();
+        if (results.length < 6) await consumeBrave();
+      } else if (engine === 'bing') {
+        await consumeBing();
+        if (results.length < 6) await consumeYahoo();
+        if (results.length < 6) await consumeDdg();
+        if (results.length < 6) await consumeBrave();
       } else {
         await consumeDdg();
         if (results.length < 6) await consumeYahoo();
+        if (results.length < 6) await consumeBing();
+        if (results.length < 6) await consumeBrave();
       }
 
       if (results.length === 0) {
@@ -14292,7 +14433,7 @@ async function startServer(): Promise<void> {
             .then(async (r) => (r.ok ? ((await r.json()) as Record<string, unknown>) : null))
             .catch(() => null),
           proxiedFetch(
-            `https://ja.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=5&format=json&utf8=1`,
+            `https://ja.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=2&format=json&utf8=1`,
             {
               headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Accept: 'application/json' },
               signal: AbortSignal.timeout(2500),
@@ -14318,9 +14459,10 @@ async function startServer(): Promise<void> {
         }
       }
 
+      const isAllWiki = results.length > 0 && results.every((r) => /wikipedia\.org/i.test(r.url));
       const elapsedMs = Math.round(performance.now() - t0);
       const payload: ProxySearchResponse = { ok: true, query: q, serverNumber, page, hasMore: results.length >= 6, elapsedMs, results };
-      if (results.length > 0) {
+      if (results.length > 0 && !isAllWiki) {
         cacheSet(cacheKey, payload, 120_000, `ddg-srv-${serverNumber}`);
       }
       res.setHeader('X-Cache', 'MISS');
@@ -14348,7 +14490,7 @@ async function startServer(): Promise<void> {
     }
 
     try {
-      const { response, finalUrl } = await safeFetchWithRedirectAndCookieJar(rawUrl, serverNumber, 8000);
+      const { response, finalUrl } = await safeFetchWithRedirectAndCookieJar(rawUrl, serverNumber, 30_000);
       if (!response.ok) {
         res.status(response.status).end();
         return;
@@ -14365,6 +14507,33 @@ async function startServer(): Promise<void> {
         res.status(403).end();
         return;
       }
+
+      const needsTextRewrite =
+        ct.includes('css') ||
+        ct.includes('svg') ||
+        (allowJs && (ct.includes('javascript') || ct.includes('ecmascript')));
+
+      if (!needsTextRewrite && response.body) {
+        res.status(response.status);
+        res.setHeader('Content-Type', ct);
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        const cl = response.headers.get('content-length');
+        if (cl) res.setHeader('Content-Length', cl);
+        const reader = response.body.getReader();
+        res.on('close', () => {
+          if (!res.writableEnded) reader.cancel().catch(() => {});
+        });
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!res.writableEnded) res.write(Buffer.from(value));
+        }
+        res.end();
+        return;
+      }
+
       let buf = Buffer.from(await response.arrayBuffer());
       if (buf.length > 80_000_000) {
         res.status(413).end();
@@ -20273,10 +20442,12 @@ app.listen(PORT, '0.0.0.0', () => {
   proxyApp.options('*', corsConfig);
 
   // Global Security Headers on every Proxy response
-  proxyApp.use((_req, res, next) => {
+  proxyApp.use((req, res, next) => {
     res.setHeader('X-Proxy-Shield', 'active');
     res.setHeader('X-Origin-Protected', 'true');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (!req.path.startsWith('/api/p/')) {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+    }
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });

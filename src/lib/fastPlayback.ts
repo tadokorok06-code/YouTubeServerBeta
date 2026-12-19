@@ -199,7 +199,7 @@ export function attachFastHlsVideo(opts: FastAttachOptions): FastAttachHandle {
         fragLoadingRetryDelay: 320,
         manifestLoadingMaxRetry: 3,
         manifestLoadingRetryDelay: 280,
-        abrEwmaDefaultEstimate: 8_000_000,
+        abrEwmaDefaultEstimate: 4_500_000,
         startPosition: startAtSeconds > 0 ? startAtSeconds : 0,
         ...(hlsLoader ? { loader: hlsLoader } : {}),
       });
@@ -210,12 +210,8 @@ export function attachFastHlsVideo(opts: FastAttachOptions): FastAttachHandle {
         tryStartPlayback();
       });
 
-      hls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (destroyed) return;
-        // Prefer highest working quality quickly while keeping ABR enabled
-        if (data.levels && data.levels.length > 1) {
-          hls!.nextAutoLevel = data.levels.length - 1;
-        }
         tryStartPlayback();
       });
 
@@ -387,9 +383,9 @@ export class BackgroundPreplayPool {
       const hls = new Hls({
         enableWorker: true,
         startFragPrefetch: true,
-        maxBufferLength: 4,
-        maxMaxBufferLength: 6,
-        maxBufferSize: 8 * 1024 * 1024,
+        maxBufferLength: 6,
+        maxMaxBufferLength: 10,
+        maxBufferSize: 12 * 1024 * 1024,
         abrEwmaDefaultEstimate: 4_000_000,
         ...(hlsLoader ? { loader: hlsLoader } : {}),
       });
@@ -406,7 +402,7 @@ export class BackgroundPreplayPool {
       video.play().catch(() => {});
     }
 
-    // Safety cap: stop active decoding after 6s even if buffer check didn't trigger pause
+    // Safety cap: stop active decoding after 12s even if buffer check didn't trigger pause
     entry.timerId = window.setTimeout(() => {
       const e = this.entries.get(key);
       if (!e) return;
@@ -415,7 +411,7 @@ export class BackgroundPreplayPool {
       } catch {
         // ignore
       }
-    }, 6000);
+    }, 12000);
   }
 
   hasWarmed(key: string): boolean {
