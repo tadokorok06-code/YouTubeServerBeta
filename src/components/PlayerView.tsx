@@ -448,11 +448,59 @@ export function PlayerView({
     try {
       const vidPromise = fetchVideoCached(id, refresh);
 
-      // Start playback ASAP: do NOT block on slow sushiPromise (5-engine scan) or browserIpPromise!
+      // Start playback ASAP: mount immediately as soon as fastResolve returns playable streams
+      // without blocking on slower full metadata (recommended list, chapters, full description).
+      let earlyMounted = false;
+      let resolvedCfgEarly: StreamConfigStatus | null = streamCfg;
+      void configPromise.then((c) => {
+        resolvedCfgEarly = c;
+      });
+
+      const earlyFastTimer = fastResolvePromise.then((fastRes) => {
+        if (earlyMounted || activeVideoIdRef.current !== id || !fastRes?.directStreamAvailable) return;
+        earlyMounted = true;
+        const earlyData: VideoResponse = {
+          type: 'video',
+          videoId: id,
+          title: '読み込み中...',
+          author: 'YouTube',
+          authorId: '',
+          authorUrl: '',
+          authorThumbnails: [],
+          subCountText: '',
+          description: '',
+          descriptionHtml: '',
+          keywords: [],
+          isFamilyFriendly: true,
+          genre: '',
+          viewCount: 0,
+          viewCountText: '',
+          likeCount: 0,
+          published: 0,
+          publishedText: '',
+          lengthSeconds: 0,
+          liveNow: false,
+          isUpcoming: false,
+          videoThumbnails: [{ quality: 'hqdefault', url: `/api/v1/thumbnail/${encodeURIComponent(id)}/hqdefault`, width: 480, height: 360 }],
+          recommendedVideos: [],
+          formatStreams: fastRes.formatStreams || [],
+          adaptiveFormats: fastRes.adaptiveFormats || [],
+          hlsProxyUrl: fastRes.hlsProxyUrl,
+          googlevideoProxyUrl: fastRes.googlevideoProxyUrl,
+          eduEmbed: immediateEdu,
+          directStreamAvailable: true,
+          upstreamSource: fastRes.sourceHost || 'fast-resolve',
+        };
+        setVideo(earlyData);
+        applyResolvedTracks(earlyData, false, resolvedCfgEarly, optMode, manualQuality);
+        setLoading(false);
+      });
+      void earlyFastTimer;
+
       const [fastRes, vidResSettled, resolvedCfg] = await Promise.all([
         Promise.race([
           fastResolvePromise,
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 900)),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 500)),
         ]),
         vidPromise.then(
           (v) => ({ status: 'fulfilled' as const, value: v }),
@@ -460,13 +508,14 @@ export function PlayerView({
         ),
         Promise.race([
           configPromise,
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 400)),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 120)),
         ]),
       ]);
 
       void commentsPromise;
 
       if (vidResSettled.status === 'rejected') {
+        if (earlyMounted) return;
         throw vidResSettled.reason;
       }
 
@@ -489,8 +538,11 @@ export function PlayerView({
         };
       }
 
+      if (activeVideoIdRef.current !== id) return;
       setVideo(data);
-      applyResolvedTracks(data, false, resolvedCfg, optMode, manualQuality);
+      if (!earlyMounted || !data.directStreamAvailable) {
+        applyResolvedTracks(data, false, resolvedCfg, optMode, manualQuality);
+      }
       setLoading(false);
 
       // Merge slower background resolvers (sushiPromise & browserIpPromise) non-blockingly if needed

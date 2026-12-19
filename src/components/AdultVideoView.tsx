@@ -27,6 +27,7 @@ import type {
   AdultVideoSource,
 } from '../types/invidious';
 import { nextOpaqueImageFallbackUrl, probeApi } from '../lib/api';
+import { postOpaqueTunnelJson } from '../lib/tunnelClient';
 import {
   attachFastHlsVideo,
   BackgroundPreplayPool,
@@ -108,11 +109,22 @@ export function AdultVideoView() {
       setError(null);
       try {
         const cleanQ = q.trim();
-        const endpoint = cleanQ
-          ? `/api/meta/${encodeURIComponent(targetSite)}?mode=search&q=${encodeURIComponent(cleanQ)}&page=${p}`
-          : `/api/meta/${encodeURIComponent(targetSite)}?mode=list&category=${encodeURIComponent(cat)}&page=${p}`;
-        const res = await probeApi<AdultListResponse>(endpoint);
-        setItems(res.data.items || []);
+        let listItems: AdultVideoItem[] = [];
+        try {
+          const tun = await postOpaqueTunnelJson<AdultListResponse>(
+            cleanQ ? 'adult-search' : 'adult-list',
+            { site: targetSite, category: cat, q: cleanQ, page: p },
+            25_000,
+          );
+          listItems = tun.items || [];
+        } catch {
+          const endpoint = cleanQ
+            ? `/api/meta/${encodeURIComponent(targetSite)}?mode=search&q=${encodeURIComponent(cleanQ)}&page=${p}`
+            : `/api/meta/${encodeURIComponent(targetSite)}?mode=list&category=${encodeURIComponent(cat)}&page=${p}`;
+          const res = await probeApi<AdultListResponse>(endpoint);
+          listItems = res.data.items || [];
+        }
+        setItems(listItems);
       } catch (err) {
         setError(err instanceof Error ? err.message : '動画一覧の取得に失敗しました');
       } finally {
@@ -132,13 +144,23 @@ export function AdultVideoView() {
       setDetail(null);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       try {
-        const qs = new URLSearchParams({ mode: 'author', page: String(pg) });
-        if (name) qs.set('author', name);
-        if (url) qs.set('url', url);
-        const res = await probeApi<AdultAuthorProfileResponse>(
-          `/api/meta/${encodeURIComponent(targetSite)}?${qs.toString()}`,
-        );
-        setAuthorProfile(res.data);
+        let profileData: AdultAuthorProfileResponse;
+        try {
+          profileData = await postOpaqueTunnelJson<AdultAuthorProfileResponse>(
+            'adult-author',
+            { site: targetSite, author: name, url: url || '', page: pg },
+            25_000,
+          );
+        } catch {
+          const qs = new URLSearchParams({ mode: 'author', page: String(pg) });
+          if (name) qs.set('author', name);
+          if (url) qs.set('url', url);
+          const res = await probeApi<AdultAuthorProfileResponse>(
+            `/api/meta/${encodeURIComponent(targetSite)}?${qs.toString()}`,
+          );
+          profileData = res.data;
+        }
+        setAuthorProfile(profileData);
       } catch {
         setAuthorProfile({
           ok: true,
@@ -165,12 +187,23 @@ export function AdultVideoView() {
       const cached = detailCacheRef.current.get(cacheKey);
       if (cached) return cached;
       try {
-        const res = await probeApi<{ ok: boolean; detail: AdultVideoDetail }>(
-          `/api/meta/${encodeURIComponent(item.source)}?mode=detail&id=${encodeURIComponent(item.id)}&url=${encodeURIComponent(item.url)}`,
-        );
-        if (res.data?.detail) {
-          detailCacheRef.current.set(cacheKey, res.data.detail);
-          return res.data.detail;
+        let det: AdultVideoDetail | null = null;
+        try {
+          const tun = await postOpaqueTunnelJson<{ ok: boolean; detail: AdultVideoDetail }>(
+            'adult-detail',
+            { site: item.source, id: item.id, url: item.url },
+            25_000,
+          );
+          det = tun.detail || null;
+        } catch {
+          const res = await probeApi<{ ok: boolean; detail: AdultVideoDetail }>(
+            `/api/meta/${encodeURIComponent(item.source)}?mode=detail&id=${encodeURIComponent(item.id)}&url=${encodeURIComponent(item.url)}`,
+          );
+          det = res.data?.detail || null;
+        }
+        if (det) {
+          detailCacheRef.current.set(cacheKey, det);
+          return det;
         }
       } catch {
         // ignore prefetch errors
@@ -195,13 +228,22 @@ export function AdultVideoView() {
         const cacheKey = `${item.source}:${item.id}`;
         let resolved = detailCacheRef.current.get(cacheKey) || null;
         if (!resolved) {
-          const res = await probeApi<{ ok: boolean; detail: AdultVideoDetail }>(
-            `/api/meta/${encodeURIComponent(item.source)}?mode=detail&id=${encodeURIComponent(item.id)}&url=${encodeURIComponent(item.url)}`,
-          );
-          if (!res.data?.ok || !res.data?.detail) {
+          try {
+            const tun = await postOpaqueTunnelJson<{ ok: boolean; detail: AdultVideoDetail }>(
+              'adult-detail',
+              { site: item.source, id: item.id, url: item.url },
+              25_000,
+            );
+            resolved = tun.detail || null;
+          } catch {
+            const res = await probeApi<{ ok: boolean; detail: AdultVideoDetail }>(
+              `/api/meta/${encodeURIComponent(item.source)}?mode=detail&id=${encodeURIComponent(item.id)}&url=${encodeURIComponent(item.url)}`,
+            );
+            resolved = res.data?.detail || null;
+          }
+          if (!resolved) {
             throw new Error('HLSストリームを取得できませんでした');
           }
-          resolved = res.data.detail;
           detailCacheRef.current.set(cacheKey, resolved);
         }
         setDetail(resolved);
@@ -274,14 +316,21 @@ export function AdultVideoView() {
           retriedFresh = true;
           const cacheKey = `${selectedItem.source}:${selectedItem.id}`;
           detailCacheRef.current.delete(cacheKey);
-          void probeApi<{ ok: boolean; detail: AdultVideoDetail }>(
-            `/api/meta/${encodeURIComponent(selectedItem.source)}?mode=detail&id=${encodeURIComponent(selectedItem.id)}&url=${encodeURIComponent(selectedItem.url)}&fresh=1`,
+          void postOpaqueTunnelJson<{ ok: boolean; detail: AdultVideoDetail }>(
+            'adult-detail',
+            { site: selectedItem.source, id: selectedItem.id, url: selectedItem.url, fresh: true },
+            25_000,
           )
+            .catch(() =>
+              probeApi<{ ok: boolean; detail: AdultVideoDetail }>(
+                `/api/meta/${encodeURIComponent(selectedItem.source)}?mode=detail&id=${encodeURIComponent(selectedItem.id)}&url=${encodeURIComponent(selectedItem.url)}&fresh=1`,
+              ).then((res) => res.data),
+            )
             .then((r) => {
-              if (r.data?.detail?.hlsProxyUrl) {
-                detailCacheRef.current.set(cacheKey, r.data.detail);
-                setDetail(r.data.detail);
-                setSelectedQualityUrl(r.data.detail.hlsProxyUrl);
+              if (r?.detail?.hlsProxyUrl) {
+                detailCacheRef.current.set(cacheKey, r.detail);
+                setDetail(r.detail);
+                setSelectedQualityUrl(r.detail.hlsProxyUrl);
               } else {
                 setBuffering(false);
                 setDetailError(`HLS再生エラー: ${msg}`);

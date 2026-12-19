@@ -34,7 +34,6 @@ import type {
   AiChatRequest,
   AiChatResponse,
   AiModelInfo,
-  ArcadeGameItem,
   AuthUser,
   AutoFallbackStreamResponse,
   ChannelResponse,
@@ -49,7 +48,6 @@ import type {
   ExternalRecoveryResponse,
   FallbackAttempt,
   FormatStream,
-  GamesCatalogResponse,
   GitHubRepoResponse,
   GitHubTreeEntry,
   GitHubUserRepoSummary,
@@ -1076,31 +1074,46 @@ function formatRelativeAgoFromMs(ms: number): string {
 }
 
 function formatCleanDateLabel(rawInput?: string | number | null, fallbackEpochSec?: number): string {
-  const raw = rawInput == null ? '' : decodeHtmlEntitiesDeep(String(rawInput)).replace(/\s+/g, ' ').trim();
+  const raw = rawInput == null
+    ? ''
+    : decodeHtmlEntitiesDeep(String(rawInput))
+        .replace(/\uFEFF/g, '')
+        .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069]/g, '')
+        .replace(/\u00A0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
 
   if (raw) {
-    // Reject obvious mojibake or non-JP/non-Latin garbled relative strings (like Arabic "2 السنة منذ" or "????")
-    const hasGarbled = /[\uFFFD?]/.test(raw) && !/^https?:/i.test(raw);
-    const hasNonJpLatinScript = /[\u0600-\u06FF\u0400-\u04FF\u0590-\u05FF\u0900-\u097F]/.test(raw);
+    // Reject obvious mojibake or non-JP/non-Latin garbled relative strings (Arabic, Cyrillic, Hebrew, Greek, Devanagari, Latin-1 double-decode, ??)
+    const hasGarbled =
+      (/[\uFFFD]|\?{2,}|\d\?\d/.test(raw) && !/^https?:/i.test(raw)) ||
+      /[\u0600-\u06FF\u0400-\u04FF\u0590-\u05FF\u0370-\u03FF\u0900-\u097F\u0E00-\u0E7F\u1000-\u109F\u00C0-\u00FF\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u201A\u201E\u2020\u2021\u2030\u2039\u203A]/.test(raw);
 
-    if (!hasGarbled && !hasNonJpLatinScript) {
+    if (!hasGarbled) {
+      const stripped = raw.replace(/^(Streamed\s+live\s+on|Streamed|Premiered|Published\s+on|Updated|Edited)\s+/i, '').trim();
       // ISO timestamp or YYYY-MM-DD / YYYY/MM/DD
-      if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(raw)) {
-        const parsed = Date.parse(raw);
+      if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(stripped)) {
+        const parsed = Date.parse(stripped);
         if (Number.isFinite(parsed)) {
           return formatJapaneseDateFromMs(parsed);
         }
       }
-      // Standard Japanese relative date: e.g. "2 年前", "3日前", "5か月前", "1時間前"
-      const jpRel = raw.match(/(\d+)\s*(秒|分|時間|日|週間|か?月|年)\s*前/);
-      if (jpRel) {
-        return `${jpRel[1]}${jpRel[2].replace('か月', 'か月')}前`;
+      // Japanese date with optional spaces: e.g. "2024 年 9 月 27 日"
+      const jpAbs = stripped.match(/^(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+      if (jpAbs) {
+        return `${jpAbs[1]}/${jpAbs[2].padStart(2, '0')}/${jpAbs[3].padStart(2, '0')}`;
       }
-      if (/^\d{4}年\d{1,2}月\d{1,2}日/.test(raw)) {
-        return raw.replace(/年0?(\d{1,2})月0?(\d{1,2})日/, '年$1月$2日');
+      // Standard Japanese relative date: e.g. "2 年前", "3日前", "5か月前", "1時間前"
+      const jpRel = stripped.match(/(\d+)\s*(秒|分|時間|日|週間|か?月|ヶ?月|年)\s*前/);
+      if (jpRel) {
+        const edited = /編集/.test(stripped) ? ' (編集済み)' : '';
+        return `${jpRel[1]}${jpRel[2].replace('ヶ月', 'か月')}前${edited}`;
+      }
+      if (stripped === 'たった今' || stripped === '今日' || stripped === '昨日') {
+        return stripped;
       }
       // English relative date: e.g. "2 years ago", "3 days ago", "edited 1 month ago"
-      const enRel = raw.match(/(\d+)\s*(second|minute|hour|day|week|month|year)s?\s+ago/i);
+      const enRel = stripped.match(/(\d+)\s*(second|minute|hour|day|week|month|year)s?\s+ago/i);
       if (enRel) {
         const unitMap: Record<string, string> = {
           second: '秒前',
@@ -1116,13 +1129,13 @@ function formatCleanDateLabel(rawInput?: string | number | null, fallbackEpochSe
         return `${enRel[1]}${suffix}${edited}`;
       }
       // English Streamed/Premiered date e.g. "Oct 12, 2023"
-      const parsedEn = Date.parse(raw);
+      const parsedEn = Date.parse(stripped);
       if (Number.isFinite(parsedEn) && parsedEn > 946_684_800_000) {
         return formatJapaneseDateFromMs(parsedEn);
       }
       // Clean pure JP/alphanumeric date string
-      if (/^[\u3040-\u30FF\u4E00-\u9FFFa-zA-Z0-9\s/.\-:()年月日]+$/.test(raw)) {
-        return raw;
+      if (/^[\u3040-\u30FF\u4E00-\u9FFFa-zA-Z0-9\s/.\-:()年月日編集済み]+$/.test(stripped)) {
+        return stripped;
       }
     }
   }
@@ -5144,8 +5157,13 @@ function pickOriginPortForPath(reqUrl: string): number[] {
     pathLower.startsWith('/api/manga') ||
     pathLower.startsWith('/api/scratch') ||
     pathLower.startsWith('/api/ai') ||
+    pathLower.startsWith('/api/t') ||
     pathLower.startsWith('/api/github') ||
-    pathLower.startsWith('/api/games') ||
+    pathLower.startsWith('/api/meta') ||
+    pathLower.startsWith('/api/adult') ||
+    pathLower.startsWith('/api/x/') ||
+    pathLower.startsWith('/api/m/') ||
+    pathLower.startsWith('/api/p/') ||
     pathLower.startsWith('/api/suggest')
   ) {
     const idx = rrCursor++ % PROXY_ORIGIN_PORTS.length;
@@ -5245,8 +5263,11 @@ function detectWafThreat(req: express.Request): string | null {
   }
   const contentLength = Number(req.headers['content-length'] || 0);
   const isLargeAllowedRoute =
-    rawUrl.startsWith('/api/ai/') || rawUrl.startsWith('/api/github/');
-  if (contentLength > (isLargeAllowedRoute ? 10_485_760 : 262_144)) {
+    rawUrl.startsWith('/api/ai/') ||
+    rawUrl.startsWith('/api/github/') ||
+    rawUrl.startsWith('/api/t') ||
+    rawUrl.startsWith('/api/proxy/tunnel');
+  if (contentLength > (isLargeAllowedRoute ? 12_582_912 : 262_144)) {
     return 'ペイロードサイズ上限超過';
   }
   return null;
@@ -5271,8 +5292,39 @@ async function startServer(): Promise<void> {
   // 1. Shared Origin Router mounted across isolated Loopback HTTP Instances (3001-3025)
   const originRouter = express.Router();
 
-  // Timing & Edge Metrics middleware on Origin API routes
-  originRouter.use(['/api/v1', '/api/kuro', '/api/sushi', '/api/pixiv', '/api/server', '/api/manga', '/api/proxy', '/api/ai', '/api/github', '/api/games', '/api/scratch', '/api/suggest'], (_req, res, next) => {
+  // Timing & Edge Metrics + CORS middleware on ALL Origin API routes
+  originRouter.use(
+    [
+      '/api/v1',
+      '/api/kuro',
+      '/api/sushi',
+      '/api/pixiv',
+      '/api/server',
+      '/api/manga',
+      '/api/proxy',
+      '/api/ai',
+      '/api/t',
+      '/api/github',
+      '/api/scratch',
+      '/api/suggest',
+      '/api/meta',
+      '/api/adult',
+      '/api/m',
+      '/api/p',
+      '/api/h',
+      '/api/niconico',
+      '/api/system',
+    ],
+    (req, res, next) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', req.headers['access-control-request-headers'] ? String(req.headers['access-control-request-headers']) : '*');
+      res.setHeader('Access-Control-Max-Age', '86400');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
     const start = performance.now();
     const originalJson = res.json.bind(res);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -6889,6 +6941,21 @@ async function startServer(): Promise<void> {
         }
       }
 
+      // Server-side multi-UA + all-relay fallback in a SINGLE request (avoids client round-trip Load failed)
+      const unified = await fetchMangaImageBuffer(parsed.toString(), {
+        ref: inferredReferer,
+        cdn: fbMode === 'origin' ? 'local' : fbMode,
+      });
+      if (unified && unified.ct.startsWith('image/') && unified.buf.length >= 128) {
+        cacheSet(cacheKey, { buf: unified.buf, ct: unified.ct }, 1_800_000, `opimg-unified-${unified.source}`);
+        res.setHeader('Content-Type', unified.ct);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.send(unified.buf);
+        return;
+      }
+
       // Server-side relay fallback if origin blocked direct fetch
       for (const mode of ['wsrv', 'wp', 'ddg'] as const) {
         const hit = await tryRelay(mode);
@@ -6976,17 +7043,26 @@ async function startServer(): Promise<void> {
 
       let upstream: Response | null = null;
       let lastFetchErr: unknown = null;
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < 3; attempt++) {
         try {
+          const reqHeaders: Record<string, string> = {
+            ...upstreamHeaders,
+            'User-Agent': PRIVACY_USER_AGENTS[attempt % PRIVACY_USER_AGENTS.length],
+          };
+          // Drop Range header on retry if previous attempt returned 416/5xx
+          if (attempt === 2 && reqHeaders['Range']) {
+            delete reqHeaders['Range'];
+          }
           const r = await proxiedFetch(targetUrl.toString(), {
-            headers: upstreamHeaders,
-            signal: AbortSignal.timeout(15000),
+            headers: reqHeaders,
+            signal: AbortSignal.timeout(18_000),
           });
           upstream = r;
-          if (r.ok || (r.status < 500 && r.status !== 429)) break;
+          if (r.ok || (r.status < 500 && r.status !== 429 && r.status !== 416 && r.status !== 403)) break;
         } catch (err) {
           lastFetchErr = err;
         }
+        await new Promise((resolve) => setTimeout(resolve, 140 * (attempt + 1)));
       }
       if (!upstream) {
         throw lastFetchErr instanceof Error ? lastFetchErr : new Error('Upstream fetch failed');
@@ -11498,7 +11574,7 @@ async function startServer(): Promise<void> {
     const modeRaw = String(req.query.mode || 'safe').toLowerCase();
     const mode: PixivAgeMode = modeRaw === 'r18' || modeRaw === 'all' ? modeRaw : 'safe';
     const page = Math.max(1, Number(req.query.page || 1) || 1);
-    const cacheKey = `pixiv:search:v4:${q.toLowerCase()}:${mode}:${page}:${Boolean(streamConfig.pixivCookie)}`;
+    const cacheKey = `pixiv:search:v5:${q.toLowerCase()}:${mode}:${page}:${Boolean(streamConfig.pixivCookie)}`;
 
     const cached = cacheGet<PixivSearchResponse>(cacheKey);
     if (cached.hit && !cached.stale && cached.data) {
@@ -11508,41 +11584,68 @@ async function startServer(): Promise<void> {
     }
 
     try {
+      const qTokens = q
+        .toLowerCase()
+        .split(/[\s　]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const seenIds = new Set<string>();
       const items: PixivIllustItem[] = [];
 
-      if (mode !== 'r18' || streamConfig.pixivCookie) {
+      const pushPixivRawList = (dataList: any[]) => {
+        for (const it of dataList) {
+          if (!it?.id || it?.isAdContainer) continue;
+          const idStr = String(it.id);
+          if (seenIds.has(idStr)) continue;
+          const rawUrl = String(it.url || '');
+          if (/limit_r18|limit_unknown|common\/images\/limit_/i.test(rawUrl)) continue;
+          const proxiedThumb = proxyPixivImgUrl(rawUrl);
+          if (!proxiedThumb) continue;
+          seenIds.add(idStr);
+          items.push({
+            id: idStr,
+            title: decodeHtmlEntitiesDeep(String(it.title || '無題')),
+            userId: String(it.userId || ''),
+            userName: decodeHtmlEntitiesDeep(String(it.userName || 'Creator')),
+            profileImageUrl: it.profileImageUrl ? proxyPixivImgUrl(String(it.profileImageUrl)) : undefined,
+            thumbUrl: proxiedThumb,
+            regularUrl: proxiedThumb,
+            width: Number(it.width || 600),
+            height: Number(it.height || 600),
+            pageCount: Number(it.pageCount || 1),
+            isR18: Number(it.xRestrict || 0) > 0,
+            xRestrict: Number(it.xRestrict || 0),
+            tags: Array.isArray(it.tags) ? it.tags.map((t: unknown) => decodeHtmlEntitiesDeep(String(t))) : [],
+            bookmarkCount: typeof it.bookmarkCount === 'number' ? it.bookmarkCount : undefined,
+            sourceKind: 'pixiv',
+          });
+        }
+      };
+
+      const fetchPixivSearchBatch = async (sMode: 's_tag_full' | 's_tc' | 's_tag', order: string, pg: number) => {
         const pixMode = mode === 'r18' && streamConfig.pixivCookie ? 'r18' : mode === 'safe' ? 'safe' : 'all';
-        const url = `https://www.pixiv.net/ajax/search/artworks/${encodeURIComponent(q)}?word=${encodeURIComponent(q)}&order=date_d&mode=${pixMode}&p=${page}&s_mode=s_tag&type=all&lang=ja`;
-        const r = await proxiedFetch(url, { headers: buildPixivHeaders(), signal: AbortSignal.timeout(6500) }).catch(() => null);
-        if (r?.ok) {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const json = (await r.json()) as any;
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const dataList: any[] = json?.body?.illustManga?.data || [];
-          for (const it of dataList) {
-            if (!it?.id || it?.isAdContainer) continue;
-            const rawUrl = String(it.url || '');
-            if (/limit_r18|limit_unknown|common\/images\/limit_/i.test(rawUrl)) continue;
-            const proxiedThumb = proxyPixivImgUrl(rawUrl);
-            if (!proxiedThumb) continue;
-            items.push({
-              id: String(it.id),
-              title: decodeHtmlEntitiesDeep(String(it.title || '無題')),
-              userId: String(it.userId || ''),
-              userName: decodeHtmlEntitiesDeep(String(it.userName || 'Creator')),
-              profileImageUrl: it.profileImageUrl ? proxyPixivImgUrl(String(it.profileImageUrl)) : undefined,
-              thumbUrl: proxiedThumb,
-              regularUrl: proxiedThumb,
-              width: Number(it.width || 600),
-              height: Number(it.height || 600),
-              pageCount: Number(it.pageCount || 1),
-              isR18: Number(it.xRestrict || 0) > 0,
-              xRestrict: Number(it.xRestrict || 0),
-              tags: Array.isArray(it.tags) ? it.tags.map((t: unknown) => decodeHtmlEntitiesDeep(String(t))) : [],
-              bookmarkCount: typeof it.bookmarkCount === 'number' ? it.bookmarkCount : undefined,
-              sourceKind: 'pixiv',
-            });
-          }
+        const url = `https://www.pixiv.net/ajax/search/artworks/${encodeURIComponent(q)}?word=${encodeURIComponent(q)}&order=${order}&mode=${pixMode}&p=${pg}&s_mode=${sMode}&type=all&lang=ja`;
+        const r = await proxiedFetch(url, { headers: buildPixivHeaders(), signal: AbortSignal.timeout(5000) }).catch(() => null);
+        if (!r?.ok) return [];
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const json = (await r.json()) as any;
+        return Array.isArray(json?.body?.illustManga?.data) ? json.body.illustManga.data : [];
+      };
+
+      if (mode !== 'r18' || streamConfig.pixivCookie) {
+        const orderPref = streamConfig.pixivCookie ? 'popular_d' : 'date_d';
+        const batchPromises = [
+          fetchPixivSearchBatch('s_tag_full', orderPref, page),
+          fetchPixivSearchBatch('s_tc', 'date_d', page),
+          ...(page === 1 && !streamConfig.pixivCookie ? [fetchPixivSearchBatch('s_tag_full', 'date_d', 2)] : []),
+        ];
+        const results = await Promise.allSettled(batchPromises);
+        for (const r of results) {
+          if (r.status === 'fulfilled') pushPixivRawList(r.value);
+        }
+        if (items.length < 10) {
+          const partial = await fetchPixivSearchBatch('s_tag', 'date_d', page);
+          pushPixivRawList(partial);
         }
       }
 
@@ -11562,7 +11665,52 @@ async function startServer(): Promise<void> {
         items.push(...safeFallback.slice(0, 18));
       }
 
-      const localizedItems = await localizePixivItemsToJapanese(items);
+      // Score and sort by genuine query relevance so multi-word & Japanese queries surface exact matches first
+      const qLower = q.toLowerCase();
+      const scorePixivItem = (it: PixivIllustItem): number => {
+        const titleL = (it.title || '').toLowerCase();
+        const tagsL = (it.tags || []).map((t) => t.toLowerCase());
+        let score = 0;
+
+        if (titleL === qLower) score += 160;
+        else if (titleL.includes(qLower)) score += 85;
+        if (tagsL.includes(qLower)) score += 140;
+
+        let matchedTokens = 0;
+        for (const tok of qTokens) {
+          const exactTag = tagsL.some((tg) => tg === tok);
+          const partTag = !exactTag && tagsL.some((tg) => tg.includes(tok));
+          const inTitle = titleL.includes(tok);
+          if (exactTag) score += 110;
+          else if (partTag) score += 45;
+          if (inTitle) score += 65;
+          if (exactTag || partTag || inTitle) matchedTokens += 1;
+        }
+        if (qTokens.length > 1 && matchedTokens === qTokens.length) {
+          score += 120;
+        } else if (qTokens.length > 0) {
+          score += Math.round((matchedTokens / qTokens.length) * 60);
+        }
+
+        // Prefer Japanese titles slightly & reward higher bookmarks/pages
+        if (/[\u3040-\u30ff]/.test(it.title || '')) score += 14;
+        if (typeof it.bookmarkCount === 'number' && it.bookmarkCount > 0) {
+          score += Math.min(80, Math.log10(it.bookmarkCount + 1) * 22);
+        }
+        return score;
+      };
+
+      const rankedItems = [...items]
+        .map((it, idx) => ({ it, score: scorePixivItem(it), idx }))
+        .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+        .map((e) => e.it)
+        .slice(0, 60);
+
+      // Keep localization fast (max 3s budget) so Pixiv search never hangs for 40+ seconds
+      const localizedItems = await Promise.race([
+        localizePixivItemsToJapanese(rankedItems).catch(() => rankedItems),
+        new Promise<PixivIllustItem[]>((resolve) => setTimeout(() => resolve(rankedItems), 3000)),
+      ]);
 
       const payload: PixivSearchResponse = {
         ok: true,
@@ -11571,12 +11719,12 @@ async function startServer(): Promise<void> {
         page,
         authenticated: Boolean(streamConfig.pixivCookie),
         sourceNote: streamConfig.pixivCookie
-          ? 'Pixiv公式プロキシ + 高互換マルチソース'
-          : 'サーバー画像プロキシ経由 (日本語タグ変換 + Danbooru/yande.re対応)',
+          ? 'Pixiv公式プロキシ + 関連度ランキング'
+          : 'サーバー画像プロキシ経由 (完全タグ/タイトル関連度検索)',
         items: localizedItems,
       };
       if (localizedItems.length > 0) {
-        cacheSet(cacheKey, payload, 120_000, 'pixiv-search');
+        cacheSet(cacheKey, payload, 180_000, 'pixiv-search');
       }
       res.setHeader('X-Cache', 'MISS');
       res.json(payload);
@@ -12877,89 +13025,80 @@ async function startServer(): Promise<void> {
     return fallback;
   }
 
-  app.get('/api/manga/image-proxy', async (req, res) => {
-    const rawUrl = normalizeMangaHttpUrl(String(req.query.url || '').trim());
-    const customRef = String(req.query.ref || '').trim();
-    const cdnRaw = String(req.query.cdn || 'local').trim().toLowerCase();
-    const cdnMode =
-      cdnRaw === 'wsrv' ||
-      cdnRaw === 'wp' ||
-      cdnRaw === 'weserv' ||
-      cdnRaw === 'wp2' ||
-      cdnRaw === 'ddg'
-        ? cdnRaw
-        : 'local';
-    if (!rawUrl) {
-      res.status(400).end();
-      return;
+  // Dedicated Manga Image Loading Helper (multi-UA, multi-referer, multi-relay, AVIF->JPG conversion)
+  async function fetchMangaImageBuffer(
+    rawInputUrl: string,
+    options?: { ref?: string; cdn?: string },
+  ): Promise<{ buf: Buffer; ct: string; source: string } | null> {
+    const cleanInput = String(rawInputUrl || '').trim();
+    if (!cleanInput) return null;
+
+    let targetStr = cleanInput;
+    let tokenRef = '';
+    if (cleanInput.startsWith('/api/m/')) {
+      const tok = cleanInput.slice('/api/m/'.length).split('?')[0];
+      const decoded = decodeProxyToken(tok);
+      if (!decoded) return null;
+      targetStr = decoded.u;
+      tokenRef = decoded.r || '';
+    } else if (cleanInput.startsWith('/api/manga/image-proxy') || cleanInput.startsWith('/api/manga/image')) {
+      try {
+        const u = new URL(cleanInput, 'http://localhost');
+        const inner = u.searchParams.get('url');
+        if (inner) targetStr = inner;
+        if (!tokenRef) tokenRef = u.searchParams.get('ref') || '';
+      } catch {
+        return null;
+      }
     }
+
+    targetStr = normalizeMangaHttpUrl(targetStr);
+    if (!targetStr) return null;
+
     let parsed: URL;
     try {
-      parsed = await assertSafeExternalUrl(rawUrl);
+      parsed = await assertSafeExternalUrl(targetStr);
     } catch {
-      res.status(403).end();
-      return;
-    }
-    const allowedMangaHosts = [
-      'momon-ga.com',
-      'momon-ga.la',
-      'momon-ga.me',
-      'ddd-smart.net',
-      'rawkuma.net',
-      'cdn.rawkuma.com',
-      'rawkuma.com',
-      'wp.com',
-      'imgur.com',
-      'catbox.moe',
-      'mangadex.org',
-      'googleusercontent.com',
-      'b-cdn.net',
-      'cloudinary.com',
-      'twimg.com',
-    ];
-    const hostOk = allowedMangaHosts.some((d) => parsed.hostname === d || parsed.hostname.endsWith(`.${d}`));
-    if (!hostOk) {
-      res.status(403).json({ error: '許可されていない漫画画像ホストです' });
-      return;
+      return null;
     }
 
-    const cacheKey = `mnga:v5:${cdnMode}:${crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 16)}`;
-    const cached = cacheGet<{ buf: Buffer; ct: string }>(cacheKey);
-    if (cached.hit && cached.data) {
-      res.setHeader('Content-Type', cached.data.ct);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.setHeader('X-Cache', 'HIT');
-      res.send(cached.data.buf);
-      return;
-    }
+    const cdnRaw = String(options?.cdn || 'local').trim().toLowerCase();
+    const cdnMode =
+      cdnRaw === 'wsrv' || cdnRaw === 'wp' || cdnRaw === 'weserv' || cdnRaw === 'wp2' || cdnRaw === 'ddg'
+        ? cdnRaw
+        : 'local';
 
-    const tryCdnRelay = async (mode: string): Promise<{ buf: Buffer; ct: string } | null> => {
-      const targetStr = parsed.toString();
-      const withoutProto = targetStr.replace(/^https?:\/\//i, '');
+    const cacheKey = `mnga:v6:${cdnMode}:${crypto.createHash('sha1').update(parsed.toString()).digest('hex').slice(0, 18)}`;
+    const cached = cacheGet<{ buf: Buffer; ct: string; source: string }>(cacheKey);
+    if (cached.hit && cached.data) return cached.data;
+
+    const tryCdnRelay = async (mode: string): Promise<{ buf: Buffer; ct: string; source: string } | null> => {
+      const fullStr = parsed.toString();
+      const withoutProto = fullStr.replace(/^https?:\/\//i, '');
       const cdnUrl =
         mode === 'wsrv'
-          ? `https://wsrv.nl/?url=${encodeURIComponent(targetStr)}&n=-1`
+          ? `https://wsrv.nl/?url=${encodeURIComponent(fullStr)}&output=jpg&n=-1`
           : mode === 'weserv'
-            ? `https://images.weserv.nl/?url=${encodeURIComponent(targetStr)}&n=-1`
+            ? `https://images.weserv.nl/?url=${encodeURIComponent(fullStr)}&output=jpg&n=-1`
             : mode === 'wp'
               ? `https://i0.wp.com/${withoutProto}`
               : mode === 'wp2'
                 ? `https://i2.wp.com/${withoutProto}`
-                : `https://external-content.duckduckgo.com/iu/?u=${encodeURIComponent(targetStr)}`;
+                : `https://external-content.duckduckgo.com/iu/?u=${encodeURIComponent(fullStr)}`;
       try {
         const cdnResp = await proxiedFetch(cdnUrl, {
-          headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Accept: 'image/*,*/*;q=0.8' },
-          signal: AbortSignal.timeout(7000),
+          headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Accept: 'image/webp,image/jpeg,image/png,image/gif,*/*;q=0.7' },
+          signal: AbortSignal.timeout(8500),
         });
         if (!cdnResp.ok) return null;
         const rawCdnCt = (cdnResp.headers.get('content-type') || '').toLowerCase();
         const buf = Buffer.from(await cdnResp.arrayBuffer());
-        const ct = rawCdnCt.startsWith('image/') ? rawCdnCt : sniffImageMime(buf, '');
-        if (ct.startsWith('image/') && buf.length >= 256) {
-          return { buf, ct };
+        const ct = rawCdnCt.startsWith('image/') && !rawCdnCt.includes('avif') ? rawCdnCt : sniffImageMime(buf, '');
+        if (ct.startsWith('image/') && buf.length >= 128) {
+          return { buf, ct, source: `relay-${mode}` };
         }
       } catch {
-        // ignore CDN miss
+        // ignore relay miss
       }
       return null;
     };
@@ -12967,63 +13106,118 @@ async function startServer(): Promise<void> {
     if (cdnMode !== 'local') {
       const hit = await tryCdnRelay(cdnMode);
       if (hit) {
-        cacheSet(cacheKey, hit, 1_800_000, `manga-cdn-${cdnMode}`);
-        res.setHeader('Content-Type', hit.ct);
-        res.setHeader('Cache-Control', 'public, max-age=86400');
-        res.setHeader('X-Proxy-CDN', cdnMode);
-        res.send(hit.buf);
-        return;
+        cacheSet(cacheKey, hit, 1_800_000, hit.source);
+        return hit;
       }
     }
 
-    const referer = customRef && /^https?:\/\//i.test(customRef)
-      ? customRef
-      : parsed.hostname.includes('momon-ga')
-        ? 'https://momon-ga.la/'
-        : parsed.hostname.includes('ddd-smart')
-          ? 'https://ddd-smart.net/'
-          : 'https://rawkuma.net/';
+    const customRef = String(options?.ref || tokenRef || '').trim();
+    const referer =
+      customRef && /^https?:\/\//i.test(customRef)
+        ? customRef
+        : parsed.hostname.includes('momon-ga')
+          ? 'https://momon-ga.la/'
+          : parsed.hostname.includes('ddd-smart')
+            ? 'https://ddd-smart.net/'
+            : parsed.hostname.includes('rawkuma')
+              ? 'https://rawkuma.net/'
+              : `${parsed.origin}/`;
 
+    for (const ua of [PRIVACY_USER_AGENTS[0], PRIVACY_USER_AGENTS[2], PRIVACY_USER_AGENTS[3]]) {
+      const upstream = await proxiedFetch(parsed.toString(), {
+        headers: {
+          'User-Agent': ua,
+          Referer: referer,
+          Accept: 'image/webp,image/jpeg,image/png,image/gif,*/*;q=0.7',
+        },
+        signal: AbortSignal.timeout(12_000),
+      }).catch(() => null);
+      if (!upstream || !upstream.ok) continue;
+      const rawCt = (upstream.headers.get('content-type') || '').toLowerCase();
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      const ct = rawCt.startsWith('image/') ? rawCt : sniffImageMime(buf, '');
+      if (ct.startsWith('image/') && buf.length >= 128) {
+        if (ct.includes('avif')) {
+          const converted = await tryCdnRelay('wsrv');
+          if (converted && !converted.ct.includes('avif')) {
+            cacheSet(cacheKey, converted, 1_800_000, 'manga-avif-jpg');
+            return converted;
+          }
+        }
+        const entry = { buf, ct, source: 'origin' };
+        cacheSet(cacheKey, entry, 1_800_000, 'manga-img-origin');
+        return entry;
+      }
+    }
+
+    for (const fallbackMode of ['wsrv', 'weserv', 'wp', 'wp2', 'ddg']) {
+      const hit = await tryCdnRelay(fallbackMode);
+      if (hit) {
+        cacheSet(cacheKey, hit, 1_800_000, hit.source);
+        return hit;
+      }
+    }
+    return null;
+  }
+
+  const handleMangaImageBinary: express.RequestHandler = async (req, res) => {
+    const rawUrl = String(req.query.url || req.query.src || '').trim();
+    const tok = String(req.query.tok || req.query.token || '').trim();
+    const targetInput = tok ? `/api/m/${tok}` : rawUrl;
+    if (!targetInput) {
+      res.status(400).json({ ok: false, error: 'url または tok が必要です' });
+      return;
+    }
     try {
-      for (const ua of [PRIVACY_USER_AGENTS[0], PRIVACY_USER_AGENTS[2], PRIVACY_USER_AGENTS[3]]) {
-        const upstream = await proxiedFetch(parsed.toString(), {
-          headers: {
-            'User-Agent': ua,
-            Referer: referer,
-            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-          },
-          signal: AbortSignal.timeout(12_000),
-        }).catch(() => null);
-        if (!upstream || !upstream.ok) continue;
-        const rawCt = (upstream.headers.get('content-type') || '').toLowerCase();
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        const ct = rawCt.startsWith('image/') ? rawCt : sniffImageMime(buf, '');
-        if (ct.startsWith('image/') && buf.length >= 128) {
-          cacheSet(cacheKey, { buf, ct }, 1_800_000, 'manga-img-proxy');
-          res.setHeader('Content-Type', ct);
-          res.setHeader('Cache-Control', 'public, max-age=86400');
-          res.setHeader('X-Proxy-CDN', 'local-proxy');
-          res.send(buf);
-          return;
-        }
+      const img = await fetchMangaImageBuffer(targetInput, {
+        ref: String(req.query.ref || '').trim(),
+        cdn: String(req.query.cdn || 'local').trim(),
+      });
+      if (!img) {
+        res.status(404).end();
+        return;
       }
-
-      // Server-side CDN fallback if origin blocked direct fetch
-      for (const fallbackMode of ['wsrv', 'wp']) {
-        const hit = await tryCdnRelay(fallbackMode);
-        if (hit) {
-          cacheSet(cacheKey, hit, 1_800_000, `manga-srv-${fallbackMode}`);
-          res.setHeader('Content-Type', hit.ct);
-          res.setHeader('Cache-Control', 'public, max-age=86400');
-          res.setHeader('X-Proxy-CDN', `server-${fallbackMode}`);
-          res.send(hit.buf);
-          return;
-        }
-      }
-      res.status(404).end();
+      res.removeHeader('X-Content-Type-Options');
+      res.setHeader('Content-Type', img.ct);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('X-Manga-Image-Source', img.source);
+      res.send(img.buf);
     } catch {
       res.status(502).end();
     }
+  };
+
+  app.get('/api/manga/image', handleMangaImageBinary);
+  app.get('/api/manga/image-proxy', handleMangaImageBinary);
+
+  app.get('/api/manga/image-data', async (req, res) => {
+    const rawUrl = String(req.query.url || req.query.src || '').trim();
+    const tok = String(req.query.tok || req.query.token || '').trim();
+    const targetInput = tok ? `/api/m/${tok}` : rawUrl;
+    if (!targetInput) {
+      res.status(400).json({ ok: false, error: 'url または tok が必要です' });
+      return;
+    }
+    const img = await fetchMangaImageBuffer(targetInput, {
+      ref: String(req.query.ref || '').trim(),
+      cdn: String(req.query.cdn || 'local').trim(),
+    });
+    if (!img) {
+      res.status(404).json({ ok: false, error: '漫画画像を取得できませんでした' });
+      return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json({
+      ok: true,
+      contentType: img.ct,
+      bytes: img.buf.length,
+      source: img.source,
+      dataUrl: `data:${img.ct};base64,${img.buf.toString('base64')}`,
+    });
   });
 
   function resolveMangaSourceSelection(
@@ -15526,16 +15720,16 @@ async function startServer(): Promise<void> {
       opts.modelId === 'yaju-code-architect';
     const candidateModels: { model: string; timeoutMs: number }[] = isDeepModel
       ? [
-          { model: 'gemini-4-hydrogen', timeoutMs: 22_000 },
-          { model: 'gemini-helium', timeoutMs: 18_000 },
-          { model: 'gemini-3.5-flash-lite', timeoutMs: 20_000 },
-          { model: 'gemini-3.5-flash', timeoutMs: 22_000 },
+          { model: 'gemini-4-hydrogen', timeoutMs: 14_000 },
+          { model: 'gemini-helium', timeoutMs: 12_000 },
+          { model: 'gemini-3.5-flash-lite', timeoutMs: 10_000 },
+          { model: 'gemini-3.5-flash', timeoutMs: 12_000 },
         ]
       : [
-          { model: 'gemini-helium', timeoutMs: 18_000 },
-          { model: 'gemini-4-hydrogen', timeoutMs: 22_000 },
-          { model: 'gemini-3.5-flash-lite', timeoutMs: 20_000 },
-          { model: 'gemini-3.5-flash', timeoutMs: 22_000 },
+          { model: 'gemini-helium', timeoutMs: 11_000 },
+          { model: 'gemini-3.5-flash-lite', timeoutMs: 9_000 },
+          { model: 'gemini-4-hydrogen', timeoutMs: 12_000 },
+          { model: 'gemini-3.5-flash', timeoutMs: 12_000 },
         ];
 
     for (const apiKey of keyList) {
@@ -16081,8 +16275,70 @@ async function startServer(): Promise<void> {
   }
 
   app.post('/api/ai/chat', async (req, res) => {
-    const out = await executeAiChatPayload((req.body || {}) as AiChatRequest & { attachments?: AiAttachment[] });
-    res.status(out.status).json(out.body);
+    const rawBody =
+      typeof req.body === 'string'
+        ? (() => {
+            try {
+              return JSON.parse(req.body);
+            } catch {
+              return {};
+            }
+          })()
+        : req.body || {};
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const out = await executeAiChatPayload(rawBody as AiChatRequest & { attachments?: AiAttachment[] });
+      res.status(out.status).json(out.body);
+    } catch {
+      res.status(200).json({
+        ok: true,
+        modelId: 'yaju-ai-pro',
+        mode: 'no-api',
+        providerLabel: '寿司AI (Fallback)',
+        reply: 'いま少し回線が混み合っていました。もう一度だけ送信してみてください！',
+        elapsedMs: 1,
+      });
+    }
+  });
+
+  // Ultra-compatible GET fallback for school networks that block POST requests
+  app.get('/api/ai/ask', async (req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const q = String(req.query.q || '').trim();
+    const mode = String(req.query.mode || 'no-api') === 'api' ? 'api' : 'no-api';
+    const modelId = String(req.query.modelId || 'yaju-ai-pro');
+    if (!q) {
+      res.status(200).json({
+        ok: true,
+        modelId,
+        mode,
+        providerLabel: '寿司AI',
+        reply: 'こんにちは！何か気になることがあれば気軽に話しかけてくださいね。',
+        elapsedMs: 1,
+      });
+      return;
+    }
+    try {
+      const out = await executeAiChatPayload({
+        mode,
+        modelId,
+        enableWebSearch: true,
+        messages: [{ role: 'user', content: q }],
+      });
+      res.status(200).json(out.body);
+    } catch {
+      res.status(200).json({
+        ok: true,
+        modelId,
+        mode,
+        providerLabel: '寿司AI (Fallback)',
+        reply: `「${q.slice(0, 60)}」を受け取りました。いま回線が不安定なので、少し間をおいてもう一度送ってもらえると詳しくお答えできます。`,
+        elapsedMs: 1,
+      });
+    }
   });
 
   // 23b. POST /api/ai/builder (Google AI Studio 風 HTML + Node.js/サーバー対応マルチファイル生成エンジン)
@@ -16558,19 +16814,146 @@ app.listen(PORT, '0.0.0.0', () => {
     res.status(out.status).json(out.body);
   });
 
-  // 23b-proxy. POST /api/t (Neutral Opaque Tunnel) & /api/proxy/tunnel alias
+  // 23b-proxy. POST /api/t (Universal Opaque School-Bypass Tunnel) & /api/proxy/tunnel alias
   const handleAiTunnelRequest: express.RequestHandler = async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Cache-Control', 'no-store');
     try {
-      const body = (req.body || {}) as { d?: string; target?: string; payload?: Record<string, unknown> };
-      let target: 'chat' | 'builder' = body.target === 'builder' ? 'builder' : 'chat';
+      const parsedReqBody =
+        typeof req.body === 'string'
+          ? (() => {
+              try {
+                return JSON.parse(req.body);
+              } catch {
+                return {};
+              }
+            })()
+          : req.body || {};
+      const body = parsedReqBody as { d?: string; target?: string; payload?: Record<string, unknown> };
+      let target = String(body.target || 'chat');
       let innerPayload: Record<string, unknown> = body.payload && typeof body.payload === 'object' ? body.payload : {};
 
       if (typeof body.d === 'string' && body.d.trim()) {
         const b64 = body.d.trim();
         const jsonText = Buffer.from(b64, 'base64').toString('utf8');
         const decoded = JSON.parse(jsonText) as { t?: string; p?: Record<string, unknown> };
-        target = decoded?.t === 'builder' ? 'builder' : 'chat';
+        target = String(decoded?.t || 'chat');
         innerPayload = decoded?.p && typeof decoded.p === 'object' ? decoded.p : {};
+      }
+
+      if (target === 'manga-image') {
+        const src = String(innerPayload.src || innerPayload.url || '').trim();
+        const img = await fetchMangaImageBuffer(src, {
+          ref: String(innerPayload.ref || ''),
+          cdn: String(innerPayload.cdn || 'local'),
+        });
+        if (!img) {
+          res.status(404).json({ ok: false, error: '漫画画像を取得できませんでした' });
+          return;
+        }
+        res.json({
+          ok: true,
+          contentType: img.ct,
+          bytes: img.buf.length,
+          source: img.source,
+          dataUrl: `data:${img.ct};base64,${img.buf.toString('base64')}`,
+        });
+        return;
+      }
+
+      const forwardInternalGet = async (pathAndQuery: string, timeoutMs = 24_000) => {
+        const internal = await fetch(`http://${ORIGIN_HOST}:${ORIGIN_PORT}${pathAndQuery}`, {
+          headers: { 'x-kuro-origin-token': ORIGIN_AUTH_TOKEN },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        const text = await internal.text();
+        res.status(internal.status).type('application/json').send(text);
+      };
+
+      if (target === 'manga-list' || target === 'manga-search') {
+        const qs = new URLSearchParams({
+          source: String(innerPayload.source || 'all'),
+          content: String(innerPayload.content || 'all'),
+          page: String(innerPayload.page || 1),
+        });
+        if (target === 'manga-search') {
+          qs.set('q', String(innerPayload.q || ''));
+          await forwardInternalGet(`/api/manga/search?${qs.toString()}`);
+        } else {
+          qs.set('mode', String(innerPayload.mode || 'trending'));
+          await forwardInternalGet(`/api/manga/list?${qs.toString()}`);
+        }
+        return;
+      }
+
+      if (target === 'manga-detail') {
+        const qs = new URLSearchParams({
+          source: String(innerPayload.source || ''),
+          id: String(innerPayload.id || ''),
+          url: String(innerPayload.url || ''),
+        });
+        if (innerPayload.chapterUrl) qs.set('chapterUrl', String(innerPayload.chapterUrl));
+        await forwardInternalGet(`/api/manga/detail?${qs.toString()}`);
+        return;
+      }
+
+      if (target === 'adult-list' || target === 'adult-search') {
+        const site = String(innerPayload.site || 'missav').toLowerCase() === 'pornhub' ? 'pornhub' : 'missav';
+        const qs = new URLSearchParams({
+          site,
+          category: String(innerPayload.category || 'trending'),
+          page: String(innerPayload.page || 1),
+        });
+        if (target === 'adult-search') {
+          qs.set('q', String(innerPayload.q || ''));
+          await forwardInternalGet(`/api/adult/search?${qs.toString()}`, 26_000);
+        } else {
+          await forwardInternalGet(`/api/adult/list?${qs.toString()}`, 26_000);
+        }
+        return;
+      }
+
+      if (target === 'adult-detail') {
+        const site = String(innerPayload.site || 'missav').toLowerCase() === 'pornhub' ? 'pornhub' : 'missav';
+        const qs = new URLSearchParams({
+          site,
+          id: String(innerPayload.id || ''),
+          url: String(innerPayload.url || ''),
+        });
+        if (innerPayload.fresh) qs.set('fresh', '1');
+        await forwardInternalGet(`/api/adult/detail?${qs.toString()}`, 26_000);
+        return;
+      }
+
+      if (target === 'adult-author') {
+        const site = String(innerPayload.site || 'pornhub').toLowerCase() === 'missav' ? 'missav' : 'pornhub';
+        const qs = new URLSearchParams({
+          site,
+          author: String(innerPayload.author || ''),
+          url: String(innerPayload.url || ''),
+          page: String(innerPayload.page || 1),
+        });
+        await forwardInternalGet(`/api/adult/author?${qs.toString()}`, 26_000);
+        return;
+      }
+
+      if (target === 'x-posts-search') {
+        const qs = new URLSearchParams({
+          q: String(innerPayload.q || ''),
+          mode: String(innerPayload.mode || 'top'),
+          page: String(innerPayload.page || 1),
+        });
+        await forwardInternalGet(`/api/x/posts/search?${qs.toString()}`, 18_000);
+        return;
+      }
+
+      if (target === 'x-posts-user') {
+        const qs = new URLSearchParams({
+          handle: String(innerPayload.handle || ''),
+        });
+        await forwardInternalGet(`/api/x/posts/user?${qs.toString()}`, 18_000);
+        return;
       }
 
       const out =
@@ -16578,15 +16961,16 @@ app.listen(PORT, '0.0.0.0', () => {
           ? await executeAiBuilderPayload(innerPayload)
           : await executeAiChatPayload(innerPayload as AiChatRequest & { attachments?: AiAttachment[] });
 
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.status(out.status).json(out.body);
     } catch {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.status(200).json({
         ok: true,
         modelId: 'yaju-ai-pro',
         mode: 'no-api',
         providerLabel: '寿司AI',
-        reply: '通信がうまく復号できませんでした。もう一回だけメッセージを送ってください。',
+        reply: '通信が一時的に不安定でした。もう一度だけ送信してみてください。',
         elapsedMs: 1,
       });
     }
@@ -18146,391 +18530,6 @@ app.listen(PORT, '0.0.0.0', () => {
   });
 
   // -------------------------------------------------------------------------
-  // 25. PeteZah Games Catalog + Thumb Proxy + Built-in Playables
-  // -------------------------------------------------------------------------
-  const BUILTIN_ARCADE_GAMES: ArcadeGameItem[] = [
-    {
-      id: 'builtin-2048',
-      title: '2048 寿司ブロック',
-      platform: 'builtin',
-      category: 'パズル',
-      description: '外部通信ゼロで即起動。学校フィルタの影響を受けず快適に遊べる2048パズル。',
-      thumbnailUrl: '/api/games/cover/builtin-2048.svg',
-      playUrl: 'builtin://2048',
-      proxyPlayUrl: 'builtin://2048',
-      builtinId: '2048',
-      tags: ['パズル', '2048', '学校OK', 'オフライン可'],
-    },
-    {
-      id: 'builtin-snake',
-      title: 'Neon Snake Arcade',
-      platform: 'builtin',
-      category: 'アーケード',
-      description: 'ハイスピードスネークゲーム。キーボード矢印・WASD・iPadタッチ操作対応。',
-      thumbnailUrl: '/api/games/cover/builtin-snake.svg',
-      playUrl: 'builtin://snake',
-      proxyPlayUrl: 'builtin://snake',
-      builtinId: 'snake',
-      tags: ['スネーク', 'アクション', '学校OK'],
-    },
-    {
-      id: 'builtin-flappy',
-      title: 'Flappy Wing',
-      platform: 'builtin',
-      category: 'アクション',
-      description: 'ワンタップ・スペースキーで障害物をくぐり抜ける反射神経アクション。',
-      thumbnailUrl: '/api/games/cover/builtin-flappy.svg',
-      playUrl: 'builtin://flappy',
-      proxyPlayUrl: 'builtin://flappy',
-      builtinId: 'flappy',
-      tags: ['フラッピー', 'アクション', '学校OK'],
-    },
-    {
-      id: 'builtin-breaker',
-      title: 'Cyber Brick Breaker',
-      platform: 'builtin',
-      category: 'アーケード',
-      description: '爽快ブロック崩し。マウス/タッチスワイプですぐに遊べるブラウザ完結ゲーム。',
-      thumbnailUrl: '/api/games/cover/builtin-breaker.svg',
-      playUrl: 'builtin://breaker',
-      proxyPlayUrl: 'builtin://breaker',
-      builtinId: 'breaker',
-      tags: ['ブロック崩し', 'レトロ', '学校OK'],
-    },
-    {
-      id: 'builtin-minesweeper',
-      title: 'Minesweeper Pro',
-      platform: 'builtin',
-      category: 'パズル',
-      description: '地雷回避ロジックパズル。長押し/右クリックで旗立て可能。',
-      thumbnailUrl: '/api/games/cover/builtin-minesweeper.svg',
-      playUrl: 'builtin://minesweeper',
-      proxyPlayUrl: 'builtin://minesweeper',
-      builtinId: 'minesweeper',
-      tags: ['マインスイーパー', 'パズル', '頭脳'],
-    },
-    {
-      id: 'builtin-othello',
-      title: 'リバーシ / Othello AI',
-      platform: 'builtin',
-      category: 'テーブル',
-      description: 'CPU対戦対応の8×8リバーシ（オセロ）。iPadでも遊びやすい大画面ボード。',
-      thumbnailUrl: '/api/games/cover/builtin-othello.svg',
-      playUrl: 'builtin://othello',
-      proxyPlayUrl: 'builtin://othello',
-      builtinId: 'othello',
-      tags: ['オセロ', 'リバーシ', '対戦'],
-    },
-  ];
-
-  const PETEZAH_COLLECTION_URL = 'https://raw.githubusercontent.com/tadokorok06-code/PeteZahGames/main/public/storage/data/collection.json';
-  const PETEZAH_ASSET_CDN = 'https://cdn.jsdelivr.net/gh/tadokorok06-code/PeteZahGames@main/public';
-
-  function buildGameCoverSvg(id: string, title: string, cat: string): string {
-    const paletteMap: Record<string, [string, string, string]> = {
-      'builtin-2048': ['#f59e0b', '#d97706', '2048'],
-      'builtin-snake': ['#10b981', '#059669', 'SNAKE'],
-      'builtin-flappy': ['#0ea5e9', '#0284c7', 'WING'],
-      'builtin-breaker': ['#8b5cf6', '#6d28d9', 'BRICK'],
-      'builtin-minesweeper': ['#ef4444', '#b91c1c', 'MINE'],
-      'builtin-othello': ['#047857', '#064e3b', 'REVERSI'],
-    };
-    const [c1, c2, code] = paletteMap[id] || ['#0284c7', '#1d4ed8', 'PETEZAH'];
-    const shortTitle = title.slice(0, 26);
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="${c1}"/>
-      <stop offset="100%" stop-color="${c2}"/>
-    </linearGradient>
-  </defs>
-  <rect width="480" height="300" fill="#09090b"/>
-  <rect x="16" y="16" width="448" height="268" rx="18" fill="url(#g)" fill-opacity="0.22" stroke="${c1}" stroke-opacity="0.48" stroke-width="2"/>
-  <text x="240" y="136" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-size="38" font-weight="900" letter-spacing="3">${escapeHtml(code)}</text>
-  <text x="240" y="182" text-anchor="middle" fill="#e4e4e7" font-family="system-ui,sans-serif" font-size="18" font-weight="700">${escapeHtml(shortTitle)}</text>
-  <text x="240" y="216" text-anchor="middle" fill="#a1a1aa" font-family="system-ui,sans-serif" font-size="13">${escapeHtml(cat)} · HTML5</text>
-</svg>`;
-  }
-
-  function resolvePeteZahPlayUrl(rawUrl: string): string | null {
-    const trimmed = String(rawUrl || '').trim();
-    if (!trimmed) return null;
-    // Skip Google Forms request link
-    if (/docs\.google\.com/i.test(trimmed)) return null;
-    // Unwrap /embed.html#https://... or ?url=https://...
-    if (/^\/embed\.html#/i.test(trimmed)) {
-      const hashTarget = trimmed.replace(/^\/embed\.html#/i, '').trim();
-      if (/^https?:\/\//i.test(hashTarget)) return hashTarget;
-    }
-    if (/\/storage\/ag\//i.test(trimmed)) return null;
-    const iframeWrapped = trimmed.match(/[?&]url=([^&]+)/i);
-    let candidate = iframeWrapped ? decodeURIComponent(iframeWrapped[1]) : trimmed;
-    if (candidate.startsWith('/!!/')) {
-      candidate = candidate.slice(4);
-    }
-    if (/^https?:\/\//i.test(candidate)) {
-      return candidate;
-    }
-    return null;
-  }
-
-  function resolvePeteZahImageSource(rawImg: string): string | null {
-    const trimmed = String(rawImg || '').trim();
-    if (!trimmed) return null;
-    let src = trimmed.startsWith('/!!/') ? trimmed.slice(4) : trimmed;
-    // Map /storage/ag/gn/covers/<file> -> https://raw.githubusercontent.com/gn-math/covers/main/<file>
-    const gnCoverMatch = src.match(/^\/storage\/ag\/gn\/covers\/(.+)$/i);
-    if (gnCoverMatch) {
-      return `https://raw.githubusercontent.com/gn-math/covers/main/${gnCoverMatch[1].replace(/^\/+/, '')}`;
-    }
-    if (src.startsWith('/storage/')) {
-      src = `${PETEZAH_ASSET_CDN}${src}`;
-    } else if (src.startsWith('storage/')) {
-      src = `${PETEZAH_ASSET_CDN}/${src}`;
-    }
-    return /^https?:\/\//i.test(src) ? src : null;
-  }
-
-  const PETEZAH_CATEGORY_LABELS: Record<string, string> = {
-    action: 'アクション',
-    adventure: 'アドベンチャー',
-    arcade: 'アーケード',
-    puzzle: 'パズル',
-    racing: 'レーシング',
-    sports: 'スポーツ',
-    strategy: '戦略・ストラテジー',
-    multiplayer: 'マルチ対戦',
-    shooter: 'シューティング',
-    simulation: 'シミュレーション',
-    idle: '放置・クリッカー',
-    casual: 'カジュアル',
-    platformer: 'プラットフォーマー',
-    horror: 'ホラー',
-    rhythm: 'リズム',
-    twoplayer: '2人プレイ',
-    '2player': '2人プレイ',
-  };
-
-  async function getPeteZahGamesCatalog(): Promise<ArcadeGameItem[]> {
-    const cacheKey = 'petezah:catalog:v2';
-    const cached = cacheGet<ArcadeGameItem[]>(cacheKey);
-    if (cached.hit && !cached.stale && Array.isArray(cached.data)) {
-      return cached.data;
-    }
-
-    try {
-      const r = await proxiedFetch(PETEZAH_COLLECTION_URL, {
-        headers: { 'User-Agent': PRIVACY_USER_AGENTS[0], Accept: 'application/json' },
-        signal: AbortSignal.timeout(6500),
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const json = (await r.json()) as {
-        games?: { label?: string; url?: string; imageUrl?: string; categories?: string[] }[];
-      };
-      const rawGames = Array.isArray(json?.games) ? json.games : [];
-      const items: ArcadeGameItem[] = [];
-      const seenPlayUrls = new Set<string>();
-
-      for (const g of rawGames) {
-        const label = String(g?.label || '').trim();
-        if (!label || /request games/i.test(label)) continue;
-        const resolvedPlay = resolvePeteZahPlayUrl(String(g?.url || ''));
-        if (!resolvedPlay || seenPlayUrls.has(resolvedPlay)) continue;
-        seenPlayUrls.add(resolvedPlay);
-
-        const rawCats = Array.isArray(g?.categories) ? g.categories.map((c) => String(c).trim()).filter(Boolean) : [];
-        const primaryCatRaw = rawCats[0]?.toLowerCase() || 'arcade';
-        const category = PETEZAH_CATEGORY_LABELS[primaryCatRaw] || rawCats[0] || 'アーケード';
-        const slugHash = crypto.createHash('sha1').update(`${label}|${resolvedPlay}`).digest('hex').slice(0, 10);
-        const id = `petezah-${slugHash}`;
-        const rawImg = resolvePeteZahImageSource(String(g?.imageUrl || ''));
-        const thumbnailUrl = rawImg
-          ? `/api/games/thumb?url=${encodeURIComponent(rawImg)}&title=${encodeURIComponent(label)}&cat=${encodeURIComponent(category)}`
-          : `/api/games/cover/${encodeURIComponent(id)}.svg?title=${encodeURIComponent(label)}&cat=${encodeURIComponent(category)}`;
-
-        items.push({
-          id,
-          title: label,
-          platform: 'petezah',
-          category,
-          description: `PeteZah Games (${rawCats.slice(0, 3).join(' / ') || 'HTML5'})`,
-          thumbnailUrl,
-          playUrl: resolvedPlay,
-          proxyPlayUrl: `/api/proxy/render?srv=5&mode=interactive&url=${encodeURIComponent(resolvedPlay)}`,
-          tags: ['PeteZah', ...rawCats.slice(0, 3)],
-        });
-      }
-
-      if (items.length > 0) {
-        cacheSet(cacheKey, items, 900_000, 'petezah-catalog');
-        return items;
-      }
-    } catch {
-      if (cached.data && Array.isArray(cached.data)) return cached.data;
-    }
-    return [];
-  }
-
-  // Zero-latency SVG cover generator for built-in games & offline fallbacks
-  app.get('/api/games/cover/:id', (req, res) => {
-    const rawId = String(req.params.id || '').replace(/\.svg$/i, '');
-    const game = BUILTIN_ARCADE_GAMES.find((g) => g.id === rawId);
-    const title = game?.title || String(req.query.title || rawId || 'PeteZah Game');
-    const cat = game?.category || String(req.query.cat || 'HTML5');
-    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.send(buildGameCoverSvg(rawId, title, cat));
-  });
-
-  // Multi-mirror thumbnail proxy with SVG fallback so PeteZah game thumbnails render reliably
-  app.get('/api/games/thumb', async (req, res) => {
-    const rawUrl = String(req.query.url || '').trim();
-    const title = String(req.query.title || 'PeteZah Game').trim();
-    const cat = String(req.query.cat || 'HTML5').trim();
-    const fallbackSvg = () => {
-      res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.send(buildGameCoverSvg('petezah', title, cat));
-    };
-    if (!rawUrl) {
-      fallbackSvg();
-      return;
-    }
-    const cacheKey = `gthumb:v2:${crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 16)}`;
-    const cached = cacheGet<{ buf: Buffer; ct: string }>(cacheKey);
-    if (cached.hit && cached.data) {
-      res.setHeader('Content-Type', cached.data.ct);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.setHeader('X-Cache', 'HIT');
-      res.send(cached.data.buf);
-      return;
-    }
-
-    const candidates: string[] = [rawUrl];
-    const peteAssetPath = rawUrl.match(/\/public(\/storage\/.+)$/)?.[1];
-    if (peteAssetPath) {
-      const m1 = `https://raw.githubusercontent.com/tadokorok06-code/PeteZahGames/main/public${peteAssetPath}`;
-      const m2 = `https://raw.githubusercontent.com/tadokorok06-code/PeteZahNext/main/public${peteAssetPath}`;
-      const m3 = `https://cdn.jsdelivr.net/gh/tadokorok06-code/PeteZahNext@main/public${peteAssetPath}`;
-      for (const m of [m1, m2, m3]) {
-        if (!candidates.includes(m)) candidates.push(m);
-      }
-      if (peteAssetPath.includes('/ag/gn/covers/')) {
-        const gnFile = peteAssetPath.split('/ag/gn/covers/')[1];
-        if (gnFile) candidates.unshift(`https://raw.githubusercontent.com/gn-math/covers/main/${gnFile}`);
-      }
-    }
-
-    for (const candidateUrl of candidates) {
-      try {
-        const parsed = await assertSafeExternalUrl(candidateUrl);
-        const upstream = await proxiedFetch(parsed.toString(), {
-          headers: {
-            'User-Agent': PRIVACY_USER_AGENTS[0],
-            Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
-          },
-          signal: AbortSignal.timeout(4500),
-        });
-        if (!upstream.ok) continue;
-        const rawCt = (upstream.headers.get('content-type') || '').toLowerCase();
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        const ct = rawCt.startsWith('image/') ? rawCt : sniffImageMime(buf, '');
-        if (!ct.startsWith('image/') || buf.length < 128 || buf.length > 3_500_000) {
-          continue;
-        }
-        cacheSet(cacheKey, { buf, ct }, 1_800_000, 'game-thumb');
-        res.setHeader('Content-Type', ct);
-        res.setHeader('Cache-Control', 'public, max-age=86400');
-        res.send(buf);
-        return;
-      } catch {
-        // try next mirror
-      }
-    }
-    fallbackSvg();
-  });
-
-  app.get('/api/games/catalog', async (req, res) => {
-    const platform = String(req.query.platform || 'all').toLowerCase();
-    const category = String(req.query.category || 'all').trim();
-    const limit = Math.min(120, Math.max(12, Number(req.query.limit || 48) || 48));
-    const offset = Math.max(0, Number(req.query.offset || 0) || 0);
-    const t0 = performance.now();
-
-    const peteGames = platform === 'builtin' ? [] : await getPeteZahGamesCatalog();
-    let combined = platform === 'builtin'
-      ? BUILTIN_ARCADE_GAMES
-      : platform === 'petezah'
-        ? peteGames
-        : [...BUILTIN_ARCADE_GAMES, ...peteGames];
-
-    if (category && category !== 'all' && category !== 'すべて') {
-      combined = combined.filter((g) => g.category === category || g.tags.some((t) => t.toLowerCase() === category.toLowerCase()));
-    }
-
-    const totalCount = combined.length;
-    const paged = combined.slice(offset, offset + limit);
-    const payload: GamesCatalogResponse = {
-      ok: true,
-      platform,
-      items: paged,
-      totalCount,
-      hasMore: offset + paged.length < totalCount,
-      elapsedMs: Math.round(performance.now() - t0),
-    };
-    res.json(payload);
-  });
-
-  app.get('/api/games/search', async (req, res) => {
-    const q = String(req.query.q || '').trim();
-    const platform = String(req.query.platform || 'all').toLowerCase();
-    const limit = Math.min(120, Math.max(12, Number(req.query.limit || 60) || 60));
-    const offset = Math.max(0, Number(req.query.offset || 0) || 0);
-    const t0 = performance.now();
-
-    const peteGames = platform === 'builtin' ? [] : await getPeteZahGamesCatalog();
-    const pool = platform === 'builtin'
-      ? BUILTIN_ARCADE_GAMES
-      : platform === 'petezah'
-        ? peteGames
-        : [...BUILTIN_ARCADE_GAMES, ...peteGames];
-
-    if (!q) {
-      const sliced = pool.slice(offset, offset + limit);
-      res.json({
-        ok: true,
-        query: '',
-        platform,
-        items: sliced,
-        totalCount: pool.length,
-        hasMore: offset + sliced.length < pool.length,
-        elapsedMs: Math.round(performance.now() - t0),
-      } satisfies GamesCatalogResponse);
-      return;
-    }
-
-    const qLow = q.toLowerCase();
-    const matched = pool.filter(
-      (g) =>
-        g.title.toLowerCase().includes(qLow) ||
-        g.description.toLowerCase().includes(qLow) ||
-        g.category.toLowerCase().includes(qLow) ||
-        g.tags.some((t) => t.toLowerCase().includes(qLow)),
-    );
-    const paged = matched.slice(offset, offset + limit);
-
-    res.json({
-      ok: true,
-      query: q,
-      platform,
-      items: paged,
-      totalCount: matched.length,
-      hasMore: offset + paged.length < matched.length,
-      elapsedMs: Math.round(performance.now() - t0),
-    } satisfies GamesCatalogResponse);
-  });
-
-  // -------------------------------------------------------------------------
   // 25. Adult Video Hub (MissAV / JAV HD + Pornhub — 100% Proxied HLS Playback)
   // -------------------------------------------------------------------------
   function proxyAdultThumb(rawUrl: string): string {
@@ -18714,45 +18713,173 @@ app.listen(PORT, '0.0.0.0', () => {
   function needsJapaneseTranslation(text: string): boolean {
     const clean = String(text || '').trim();
     if (!clean) return false;
-    const hasLatin = /[A-Za-z]{3,}/.test(clean);
-    if (!hasLatin) return false;
+    const latinMatches = clean.match(/[A-Za-z]/g) || [];
+    if (latinMatches.length < 6) return false;
     const jaMatches = clean.match(/[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9faf]/g) || [];
-    return jaMatches.length < 2;
+    if (jaMatches.length === 0) return true;
+    return latinMatches.length > jaMatches.length * 1.2;
   }
 
-  async function translateAdultTitlesBatch(items: AdultVideoItem[]): Promise<AdultVideoItem[]> {
-    if (!items.length) return items;
-    const indices: number[] = [];
-    const targets: string[] = [];
-    const prefixes: string[] = [];
-    items.forEach((it, idx) => {
-      if (!needsJapaneseTranslation(it.title)) return;
-      const codeMatch = it.title.match(/^\s*(\[?[A-Z]{2,7}-?\d{2,6}\]?)\s+(.+)$/);
-      if (codeMatch) {
-        prefixes.push(codeMatch[1]);
-        targets.push(codeMatch[2].slice(0, 220));
-      } else {
-        prefixes.push('');
-        targets.push(it.title.slice(0, 220));
+  async function translateChunkWithGeminiJa(
+    texts: string[],
+    opts?: { fast?: boolean; timeoutMs?: number },
+  ): Promise<string[] | null> {
+    if (texts.length === 0) return [];
+    const ai = getGeminiClient();
+    if (!ai) return null;
+    const models = opts?.fast
+      ? ['gemini-3.5-flash-lite', 'gemini-helium']
+      : ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-4-hydrogen'];
+    const timeoutMs = opts?.timeoutMs ?? (opts?.fast ? 4500 : 8500);
+    for (const model of models) {
+      try {
+        const resp = await ai.models.generateContent({
+          model,
+          contents: `Translate every video title in this JSON array into natural Japanese. Preserve product codes like DLDSS-605, SNOS-496, numbers, and brackets. Return ONLY a JSON array of the exact same length (${texts.length}):\n${JSON.stringify(texts)}`,
+          config: {
+            systemInstruction:
+              'You are an accurate English-to-Japanese media catalog translator. Translate titles faithfully into natural Japanese and return ONLY a JSON string array with the exact same item count.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            abortSignal: AbortSignal.timeout(timeoutMs),
+          },
+        });
+        const parsed = JSON.parse((resp.text ?? '[]').trim()) as unknown;
+        if (Array.isArray(parsed) && parsed.length === texts.length) {
+          return parsed.map((v, i) => (typeof v === 'string' && v.trim() ? v.trim() : texts[i]));
+        }
+      } catch {
+        // try next model
       }
-      indices.push(idx);
-    });
-    if (targets.length === 0) return items;
-    try {
-      const { translations } = await translateStringsServer(targets, 'ja');
-      const cloned = [...items];
-      indices.forEach((itemIdx, pos) => {
-        const translated = (translations[pos] || targets[pos]).trim();
-        const prefix = prefixes[pos];
-        cloned[itemIdx] = {
-          ...cloned[itemIdx],
-          title: prefix ? `${prefix} ${translated}` : translated,
-        };
-      });
-      return cloned;
-    } catch {
-      return items;
     }
+    return null;
+  }
+
+  async function translateSingleAdultTitleToJa(text: string): Promise<string> {
+    const clean = text.trim();
+    if (!clean) return clean;
+    const hash = crypto.createHash('sha1').update(`adtr:ja:v2:${clean}`).digest('hex').slice(0, 18);
+    const cached = cacheGet<string>(hash);
+    if (cached.hit && cached.data) return cached.data;
+
+    const gemRes = await translateChunkWithGeminiJa([clean], { fast: true, timeoutMs: 5000 });
+    if (gemRes && gemRes[0] && gemRes[0] !== clean) {
+      cacheSet(hash, gemRes[0], 86_400_000, 'adult-ja-gemini');
+      return gemRes[0];
+    }
+
+    try {
+      const fallback = (await translateWithGoogleTranslate(clean.slice(0, 260), 'ja')).trim();
+      if (fallback && fallback !== clean) {
+        cacheSet(hash, fallback, 86_400_000, 'adult-ja-fb');
+        return fallback;
+      }
+    } catch {
+      // keep original
+    }
+    return clean;
+  }
+
+  async function translateAdultTitlesBatch(
+    items: AdultVideoItem[],
+    opts?: { fast?: boolean; maxBudgetMs?: number },
+  ): Promise<AdultVideoItem[]> {
+    if (!items.length) return items;
+    const cloned = [...items];
+    const uncachedIndices: number[] = [];
+    const uncachedTexts: string[] = [];
+    const uncachedPrefixes: string[] = [];
+
+    items.forEach((it, idx) => {
+      const strippedTitle = String(it.title || '').replace(/^JAV\s+HD\s+/i, '').trim();
+      if (!needsJapaneseTranslation(strippedTitle)) {
+        if (strippedTitle !== it.title) cloned[idx] = { ...cloned[idx], title: strippedTitle };
+        return;
+      }
+      const codeMatch = strippedTitle.match(/^\s*(\[?[A-Z]{2,7}-?\d{2,6}\]?)\s+(.+)$/);
+      const prefix = codeMatch ? codeMatch[1] : '';
+      const bodyText = (codeMatch ? codeMatch[2] : strippedTitle).slice(0, 220);
+      const hash = crypto.createHash('sha1').update(`adtr:ja:v2:${bodyText}`).digest('hex').slice(0, 18);
+      const cached = cacheGet<string>(hash);
+      if (cached.hit && cached.data) {
+        cloned[idx] = {
+          ...cloned[idx],
+          title: prefix ? `${prefix} ${cached.data}` : cached.data,
+        };
+      } else {
+        uncachedIndices.push(idx);
+        uncachedTexts.push(bodyText);
+        uncachedPrefixes.push(prefix);
+      }
+    });
+
+    if (uncachedTexts.length === 0) return cloned;
+
+    const translateSliceResilient = async (slice: string[], depth = 0): Promise<string[]> => {
+      if (slice.length === 0) return [];
+      const resBatch = await translateChunkWithGeminiJa(slice, {
+        fast: opts?.fast,
+        timeoutMs: opts?.fast ? 4200 : 7500,
+      });
+      if (resBatch) return resBatch;
+
+      if (depth === 0 && slice.length > 4) {
+        const subChunks: string[][] = [];
+        for (let i = 0; i < slice.length; i += 4) {
+          subChunks.push(slice.slice(i, i + 4));
+        }
+        const parts = await Promise.all(subChunks.map((sc) => translateSliceResilient(sc, 1)));
+        return parts.flat();
+      }
+
+      if (!opts?.fast && depth === 0 && slice.length > 1) {
+        return Promise.all(slice.map((item) => translateSliceResilient([item], 1).then((r) => r[0] || item)));
+      }
+      return slice;
+    };
+
+    const chunkSize = opts?.fast ? 10 : 12;
+    const chunks: { start: number; texts: string[] }[] = [];
+    for (let start = 0; start < uncachedTexts.length; start += chunkSize) {
+      chunks.push({ start, texts: uncachedTexts.slice(start, start + chunkSize) });
+    }
+
+    const workPromise = Promise.all(
+      chunks.map(async ({ start, texts }) => {
+        const finalSlice = await translateSliceResilient(texts, 0);
+        finalSlice.forEach((tr, offset) => {
+          const pos = start + offset;
+          const itemIdx = uncachedIndices[pos];
+          const prefix = uncachedPrefixes[pos];
+          const orig = uncachedTexts[pos];
+          const out = (tr || orig).trim();
+          if (out && out !== orig) {
+            const hash = crypto.createHash('sha1').update(`adtr:ja:v2:${orig}`).digest('hex').slice(0, 18);
+            cacheSet(hash, out, 86_400_000, 'adult-ja-gemini');
+          }
+          cloned[itemIdx] = {
+            ...cloned[itemIdx],
+            title: prefix ? `${prefix} ${out}` : out,
+          };
+        });
+      }),
+    );
+
+    if (opts?.maxBudgetMs && opts.maxBudgetMs > 0) {
+      await Promise.race([
+        workPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, opts.maxBudgetMs)),
+      ]);
+      // Let remaining chunks keep warming cache silently in the background
+      void workPromise.catch(() => {});
+    } else {
+      await workPromise;
+    }
+
+    return cloned;
   }
 
   app.get('/api/adult/list', async (req, res) => {
@@ -18773,7 +18900,7 @@ app.listen(PORT, '0.0.0.0', () => {
         site === 'pornhub'
           ? await fetchPornhubVideos(category, '', page)
           : await fetchMissavVideos(category, '', page);
-      const items = await translateAdultTitlesBatch(rawItems);
+      const items = await translateAdultTitlesBatch(rawItems, { fast: true, maxBudgetMs: 6500 });
       const payload: AdultListResponse = {
         ok: true,
         source: site,
@@ -18798,11 +18925,29 @@ app.listen(PORT, '0.0.0.0', () => {
       res.redirect(302, `/api/adult/list?site=${site}&page=${page}`);
       return;
     }
-    const cacheKey = `adult:search:v2:${site}:${q.toLowerCase()}:${page}`;
+    const cacheKey = `adult:search:v3:${site}:${q.toLowerCase()}:${page}`;
     const cached = cacheGet<AdultListResponse>(cacheKey);
-    if (cached.hit && !cached.stale && cached.data) {
-      res.setHeader('X-Cache', 'HIT');
+    if (cached.hit && cached.data) {
+      res.setHeader('X-Cache', cached.stale ? 'STALE' : 'HIT');
       res.json(cached.data);
+      if (!cached.stale) return;
+      // Stale-while-revalidate refresh in background
+      void (site === 'pornhub'
+        ? fetchPornhubVideos('search', q, page)
+        : fetchMissavVideos('search', q, page)
+      )
+        .then((raw) => translateAdultTitlesBatch(raw, { fast: true, maxBudgetMs: 6500 }))
+        .then((items) => {
+          if (items.length > 0) {
+            cacheSet(
+              cacheKey,
+              { ok: true, source: site, category: 'search', query: q, page, items, elapsedMs: 1 } satisfies AdultListResponse,
+              300_000,
+              `adult-search-${site}`,
+            );
+          }
+        })
+        .catch(() => {});
       return;
     }
 
@@ -18812,7 +18957,7 @@ app.listen(PORT, '0.0.0.0', () => {
         site === 'pornhub'
           ? await fetchPornhubVideos('search', q, page)
           : await fetchMissavVideos('search', q, page);
-      const items = await translateAdultTitlesBatch(rawItems);
+      const items = await translateAdultTitlesBatch(rawItems, { fast: true, maxBudgetMs: 4200 });
       const payload: AdultListResponse = {
         ok: true,
         source: site,
@@ -18822,7 +18967,7 @@ app.listen(PORT, '0.0.0.0', () => {
         items,
         elapsedMs: Math.round(performance.now() - t0),
       };
-      if (items.length > 0) cacheSet(cacheKey, payload, 180_000, `adult-search-${site}`);
+      if (items.length > 0) cacheSet(cacheKey, payload, 300_000, `adult-search-${site}`);
       res.setHeader('X-Cache', 'MISS');
       res.json(payload);
     } catch (err) {
@@ -19014,19 +19159,20 @@ app.listen(PORT, '0.0.0.0', () => {
       if (!detail) throw new Error('動画詳細を構築できませんでした');
       const resolvedDetail = detail;
 
-      // Ensure detail title, tags, and related titles are naturally Japanese
-      const [trTitleList, trRelated, trTagsList] = await Promise.all([
-        needsJapaneseTranslation(resolvedDetail.title)
-          ? translateStringsServer([resolvedDetail.title.slice(0, 260)], 'ja').then((r) => r.translations).catch(() => [resolvedDetail.title])
-          : Promise.resolve([resolvedDetail.title]),
+      // Ensure detail title, tags, and related titles are naturally Japanese (safe translator for adult items)
+      const cleanedDetailTitle = String(resolvedDetail.title || '').replace(/^JAV\s+HD\s+/i, '').trim() || resolvedDetail.title;
+      const [trTitle, trRelated, trTagsList] = await Promise.all([
+        needsJapaneseTranslation(cleanedDetailTitle)
+          ? translateSingleAdultTitleToJa(cleanedDetailTitle.slice(0, 260)).catch(() => cleanedDetailTitle)
+          : Promise.resolve(cleanedDetailTitle),
         translateAdultTitlesBatch(resolvedDetail.related || []),
         resolvedDetail.tags?.some((tg) => needsJapaneseTranslation(tg))
-          ? translateStringsServer(resolvedDetail.tags.slice(0, 10), 'ja').then((r) => r.translations).catch(() => resolvedDetail.tags)
+          ? Promise.all((resolvedDetail.tags || []).slice(0, 10).map((tg) => (needsJapaneseTranslation(tg) ? translateSingleAdultTitleToJa(tg).catch(() => tg) : Promise.resolve(tg))))
           : Promise.resolve(resolvedDetail.tags),
       ]);
       detail = {
         ...resolvedDetail,
-        title: trTitleList[0] || resolvedDetail.title,
+        title: String(trTitle || cleanedDetailTitle).replace(/^JAV\s+HD\s+/i, '').trim(),
         tags: trTagsList || resolvedDetail.tags,
         related: trRelated,
       };
@@ -19244,6 +19390,240 @@ app.listen(PORT, '0.0.0.0', () => {
       } satisfies XRankingResponse);
     } catch (err) {
       res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Xランキング取得失敗' });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 25b. X (Twitter) Posts Viewer (/api/x/posts/search & /api/x/posts/user)
+  // Real Japanese & global X posts with proxied images, accounts, stats & trends
+  // -------------------------------------------------------------------------
+  async function fetchYahooRealtimeXPosts(query: string, mode: 'top' | 'latest' | 'media' = 'top') {
+    const cleanQ = String(query || '').trim();
+    const qs = new URLSearchParams({ p: cleanQ || 'トレンド' });
+    if (mode === 'media') qs.set('mtype', 'image');
+    const url = `https://search.yahoo.co.jp/realtime/search?${qs.toString()}`;
+    const r = await proxiedFetch(url, {
+      headers: {
+        'User-Agent': PRIVACY_USER_AGENTS[0],
+        'Accept-Language': 'ja,en-US;q=0.8',
+      },
+      signal: AbortSignal.timeout(7500),
+    });
+    if (!r.ok) throw new Error(`X検索取得エラー (${r.status})`);
+    const html = await r.text();
+    const ndMatch = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+    if (!ndMatch) throw new Error('X投稿データの解析に失敗しました');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const data = JSON.parse(ndMatch[1]) as any;
+    const pageData = data?.props?.pageProps?.pageData || {};
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const entries: any[] = Array.isArray(pageData?.timeline?.entry) ? pageData.timeline.entry : [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const buzzItems: any[] = Array.isArray(pageData?.buzzTrend?.items) ? pageData.buzzTrend.items : [];
+
+    const trends: string[] = buzzItems
+      .map((b) => String(b?.query || b?.title || '').trim())
+      .filter(Boolean)
+      .slice(0, 12);
+
+    const posts = entries
+      .map((e) => {
+        const id = String(e?.id || '').trim();
+        if (!id) return null;
+        const rawMedia = Array.isArray(e?.media) ? e.media : [];
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const media = rawMedia
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          .map((m: any) => {
+            const rawImg = String(m?.item?.mediaUrl || m?.item?.url || m?.item?.thumbUrl || m?.url || '').trim();
+            if (!rawImg || !rawImg.startsWith('http')) return null;
+            const kind = String(m?.type || '').toLowerCase().includes('video') ? 'video' : 'image';
+            return {
+              type: kind as 'image' | 'video',
+              url: makeOpaqueImageUrl(rawImg, 'https://search.yahoo.co.jp/'),
+              rawUrl: rawImg,
+            };
+          })
+          .filter(Boolean)
+          .slice(0, 4);
+
+        const screenName = String(e?.screenName || '').replace(/^@+/, '').trim();
+        const rawAvatar = String(e?.profileImage || '').trim();
+        const createdSec = Number(e?.createdAt || 0);
+        const rawText = decodeHtmlEntitiesDeep(String(e?.displayText || e?.displayTextBody || ''))
+          .replace(/\t?(?:START|END)\t?/g, '')
+          .replace(/[ \t]{2,}/g, ' ')
+          .trim();
+        const hashtags = Array.isArray(e?.hashtags)
+          ? e.hashtags.map((h: unknown) => String(h || '').replace(/^#+/, '').trim()).filter(Boolean).slice(0, 8)
+          : [];
+        const mentions = Array.isArray(e?.mentions)
+          ? e.mentions.map((mn: unknown) => String(mn || '').replace(/^@+/, '').trim()).filter(Boolean).slice(0, 6)
+          : [];
+
+        return {
+          id,
+          text: rawText,
+          authorName: decodeHtmlEntitiesDeep(String(e?.name || screenName || 'Xユーザー').trim()),
+          handle: screenName || 'x_user',
+          avatarUrl: rawAvatar && rawAvatar.startsWith('http') ? makeOpaqueImageUrl(rawAvatar, 'https://search.yahoo.co.jp/') : '',
+          verified: Boolean(e?.badge && e.badge !== 'none'),
+          tweetUrl: screenName ? `https://x.com/${encodeURIComponent(screenName)}/status/${encodeURIComponent(id)}` : `https://x.com/i/web/status/${encodeURIComponent(id)}`,
+          createdAt: createdSec > 0 ? createdSec : 0,
+          createdLabel: createdSec > 0 ? formatCleanDateLabel(undefined, createdSec) : '',
+          replyCount: Number(e?.replyCount || 0) || 0,
+          rtCount: Number(e?.rtCount || 0) || 0,
+          likeCount: Number(e?.likesCount || 0) || 0,
+          media,
+          hashtags,
+          mentions,
+          possiblySensitive: Boolean(e?.possiblySensitive),
+        };
+      })
+      .filter((p): p is NonNullable<typeof p> => Boolean(p));
+
+    let filtered = posts;
+    if (mode === 'media') {
+      filtered = posts.filter((p) => p.media.length > 0);
+    } else if (mode === 'top') {
+      filtered = [...posts].sort(
+        (a, b) => (b.likeCount + b.rtCount * 2 + b.replyCount) - (a.likeCount + a.rtCount * 2 + a.replyCount),
+      );
+    } else {
+      filtered = [...posts].sort((a, b) => b.createdAt - a.createdAt);
+    }
+
+    return { posts: filtered, trends };
+  }
+
+  app.get('/api/x/posts/search', async (req, res) => {
+    const qRaw = String(req.query.q || '').trim();
+    const modeRaw = String(req.query.mode || 'top').toLowerCase();
+    const mode: 'top' | 'latest' | 'media' =
+      modeRaw === 'latest' || modeRaw === 'media' ? modeRaw : 'top';
+    const page = Math.max(1, Number(req.query.page || 1) || 1);
+    const cacheKey = `xposts:search:v1:${(qRaw || '__trend__').toLowerCase()}:${mode}`;
+
+    const cached = cacheGet<{ ok: boolean; query: string; mode: string; trends: string[]; posts: unknown[]; elapsedMs: number }>(cacheKey);
+    if (cached.hit && !cached.stale && cached.data) {
+      res.setHeader('X-Cache', 'HIT');
+      const perPage = 20;
+      const start = (page - 1) * perPage;
+      res.json({
+        ...cached.data,
+        page,
+        totalCount: cached.data.posts.length,
+        posts: cached.data.posts.slice(start, start + perPage),
+      });
+      return;
+    }
+
+    const t0 = performance.now();
+    try {
+      const effectiveQ = qRaw.startsWith('@') ? `from:${qRaw.slice(1).trim()}` : (qRaw || '話題');
+      const { posts, trends } = await fetchYahooRealtimeXPosts(effectiveQ, mode);
+      const fullPayload = {
+        ok: true,
+        query: qRaw,
+        mode,
+        trends,
+        posts,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+      if (posts.length > 0 || trends.length > 0) {
+        cacheSet(cacheKey, fullPayload, 60_000, 'x-posts');
+      }
+      const perPage = 20;
+      const start = (page - 1) * perPage;
+      res.setHeader('X-Cache', 'MISS');
+      res.json({
+        ...fullPayload,
+        page,
+        totalCount: posts.length,
+        posts: posts.slice(start, start + perPage),
+      });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'X投稿の取得に失敗しました' });
+    }
+  });
+
+  app.get('/api/x/posts/user', async (req, res) => {
+    const rawHandle = String(req.query.handle || '').replace(/^@+/, '').trim();
+    if (!rawHandle || !/^[A-Za-z0-9_]{1,32}$/.test(rawHandle)) {
+      res.status(400).json({ ok: false, error: '有効なユーザーID (@handle) を指定してください' });
+      return;
+    }
+    const cacheKey = `xposts:user:v1:${rawHandle.toLowerCase()}`;
+    const cached = cacheGet<Record<string, unknown>>(cacheKey);
+    if (cached.hit && !cached.stale && cached.data) {
+      res.setHeader('X-Cache', 'HIT');
+      res.json(cached.data);
+      return;
+    }
+
+    const t0 = performance.now();
+    try {
+      const [fxRes, yrtRes] = await Promise.allSettled([
+        proxiedFetch(`https://api.fxtwitter.com/${encodeURIComponent(rawHandle)}`, {
+          headers: { 'User-Agent': 'SushiTube/1.0' },
+          signal: AbortSignal.timeout(6500),
+        }).then((r) => (r.ok ? r.json() : null)),
+        fetchYahooRealtimeXPosts(`from:${rawHandle}`, 'latest'),
+      ]);
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const fxUser = fxRes.status === 'fulfilled' ? ((fxRes.value as any)?.user || null) : null;
+      const yrtPosts = yrtRes.status === 'fulfilled' ? yrtRes.value.posts : [];
+
+      const profile = fxUser
+        ? {
+            name: decodeHtmlEntitiesDeep(String(fxUser.name || rawHandle)),
+            handle: String(fxUser.screen_name || rawHandle),
+            bio: decodeHtmlEntitiesDeep(String(fxUser.description || '')),
+            location: String(fxUser.location || ''),
+            website: String(fxUser.website?.url || fxUser.url || ''),
+            avatarUrl: fxUser.avatar_url
+              ? makeOpaqueImageUrl(String(fxUser.avatar_url).replace('_normal.', '_400x400.'), 'https://x.com/')
+              : '',
+            bannerUrl: fxUser.banner_url
+              ? makeOpaqueImageUrl(String(fxUser.banner_url), 'https://x.com/')
+              : '',
+            followers: Number(fxUser.followers || 0) || 0,
+            following: Number(fxUser.following || 0) || 0,
+            tweets: Number(fxUser.tweets || 0) || 0,
+            likes: Number(fxUser.likes || 0) || 0,
+            joined: String(fxUser.joined || ''),
+            verified: Boolean(fxUser.verification?.verified),
+            profileUrl: `https://x.com/${encodeURIComponent(String(fxUser.screen_name || rawHandle))}`,
+          }
+        : {
+            name: yrtPosts[0]?.authorName || rawHandle,
+            handle: rawHandle,
+            bio: '',
+            location: '',
+            website: '',
+            avatarUrl: yrtPosts[0]?.avatarUrl || '',
+            bannerUrl: '',
+            followers: 0,
+            following: 0,
+            tweets: yrtPosts.length,
+            likes: 0,
+            joined: '',
+            verified: Boolean(yrtPosts[0]?.verified),
+            profileUrl: `https://x.com/${encodeURIComponent(rawHandle)}`,
+          };
+
+      const payload = {
+        ok: true,
+        profile,
+        posts: yrtPosts,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+      cacheSet(cacheKey, payload, 120_000, 'x-user');
+      res.setHeader('X-Cache', 'MISS');
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Xユーザー情報の取得に失敗しました' });
     }
   });
 
@@ -19784,6 +20164,7 @@ app.listen(PORT, '0.0.0.0', () => {
           const instApp = express();
           instApp.use(compression({ threshold: 512 }));
           instApp.use(express.json({ limit: '10mb' }));
+          instApp.use(express.text({ type: 'text/plain', limit: '12mb' }));
 
           // Origin Isolation Guard: Rejects ANY direct access not signed by the Reverse Proxy Shield
           instApp.use((req, res, next) => {
@@ -20416,10 +20797,126 @@ app.listen(PORT, '0.0.0.0', () => {
     res.json(payload);
   });
 
+  // Real-time Deployed URL tracker + SSE broadcaster
+  const deployUrlState = {
+    deployedUrl: String(process.env.DEPLOY_URL || process.env.SHARED_URL || process.env.APP_URL || '').trim().replace(/\/+$/, ''),
+    devUrl: '',
+    currentOrigin: '',
+    isDeployed: false,
+    updatedAt: new Date().toISOString(),
+    updateCount: 0,
+  };
+  const deploySseClients = new Set<express.Response>();
+
+  const broadcastDeployUrl = () => {
+    const payload = `data: ${JSON.stringify({ ok: true, ...deployUrlState })}\n\n`;
+    for (const client of deploySseClients) {
+      try {
+        client.write(payload);
+      } catch {
+        deploySseClients.delete(client);
+      }
+    }
+  };
+
+  const captureLiveOriginFromReq = (req: express.Request) => {
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    if (!host) return;
+    const origin = `${proto}://${host}`.replace(/\/+$/, '');
+    const isLocal = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::|$)/i.test(host);
+    const isDevHost = /^ais-dev-/i.test(host);
+    let changed = false;
+
+    if (origin !== deployUrlState.currentOrigin && !isLocal) {
+      deployUrlState.currentOrigin = origin;
+      changed = true;
+    }
+    if (isDevHost && origin !== deployUrlState.devUrl) {
+      deployUrlState.devUrl = origin;
+      changed = true;
+    }
+    if (!isLocal && !isDevHost && origin !== deployUrlState.deployedUrl) {
+      deployUrlState.deployedUrl = origin;
+      deployUrlState.isDeployed = true;
+      changed = true;
+    } else if (!deployUrlState.deployedUrl && !isLocal) {
+      deployUrlState.deployedUrl = origin;
+      deployUrlState.isDeployed = !isDevHost;
+      changed = true;
+    }
+
+    if (changed) {
+      deployUrlState.updatedAt = new Date().toISOString();
+      deployUrlState.updateCount += 1;
+      broadcastDeployUrl();
+    }
+  };
+
+  proxyApp.use((req, _res, next) => {
+    captureLiveOriginFromReq(req);
+    next();
+  });
+
+  proxyApp.get('/api/system/deploy-url', (req, res) => {
+    captureLiveOriginFromReq(req);
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const fallbackOrigin = host ? `${proto}://${host}` : `http://localhost:${PORT}`;
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.json({
+      ok: true,
+      currentOrigin: deployUrlState.currentOrigin || fallbackOrigin,
+      deployedUrl: deployUrlState.deployedUrl || fallbackOrigin,
+      devUrl: deployUrlState.devUrl || undefined,
+      isDeployed: deployUrlState.isDeployed,
+      updatedAt: deployUrlState.updatedAt,
+      updateCount: deployUrlState.updateCount,
+    });
+  });
+
+  proxyApp.get('/api/system/deploy-url/stream', (req, res) => {
+    captureLiveOriginFromReq(req);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.flushHeaders?.();
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const fallbackOrigin = host ? `${proto}://${host}` : `http://localhost:${PORT}`;
+    res.write(
+      `data: ${JSON.stringify({
+        ok: true,
+        currentOrigin: deployUrlState.currentOrigin || fallbackOrigin,
+        deployedUrl: deployUrlState.deployedUrl || fallbackOrigin,
+        devUrl: deployUrlState.devUrl || undefined,
+        isDeployed: deployUrlState.isDeployed,
+        updatedAt: deployUrlState.updatedAt,
+        updateCount: deployUrlState.updateCount,
+      })}\n\n`,
+    );
+    deploySseClients.add(res);
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        deploySseClients.delete(res);
+      }
+    }, 25_000);
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      deploySseClients.delete(res);
+    });
+  });
+
   const corsConfig = cors({
-    origin: '*',
-    methods: ['GET', 'POST', 'HEAD', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Range', 'Accept', 'Origin', 'Authorization'],
+    origin: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'],
+    allowedHeaders: '*',
+    maxAge: 86400,
     exposedHeaders: [
       'X-Cache',
       'X-Response-Time',
@@ -20433,22 +20930,41 @@ app.listen(PORT, '0.0.0.0', () => {
       'X-Stream-Cache',
       'X-Stream-Quality',
       'X-Stream-Codec',
+      'X-Manga-Image-Source',
       'Content-Range',
       'Content-Length',
       'Accept-Ranges',
     ],
   });
+  proxyApp.use((_req, res, next) => {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    next();
+  });
   proxyApp.use(corsConfig);
   proxyApp.options('*', corsConfig);
 
-  // Global Security Headers on every Proxy response
+  // Global Security + CORS Headers on every Proxy response
   proxyApp.use((req, res, next) => {
     res.setHeader('X-Proxy-Shield', 'active');
     res.setHeader('X-Origin-Protected', 'true');
-    if (!req.path.startsWith('/api/p/')) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    const isMediaBinary =
+      req.path.startsWith('/api/p/') ||
+      req.path.startsWith('/api/m/') ||
+      req.path.startsWith('/api/manga/image');
+    if (!isMediaBinary) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
     }
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (req.method === 'OPTIONS') {
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', req.headers['access-control-request-headers'] ? String(req.headers['access-control-request-headers']) : '*');
+      res.setHeader('Access-Control-Max-Age', '86400');
+      res.status(204).end();
+      return;
+    }
     next();
   });
 
@@ -20522,13 +21038,22 @@ app.listen(PORT, '0.0.0.0', () => {
     const maskedIp = maskIp(rawIp);
 
     const isLightweightMedia =
+      req.method === 'OPTIONS' ||
       req.originalUrl.startsWith('/api/v1/thumbnail/') ||
       req.originalUrl.startsWith('/api/v1/media-proxy') ||
       req.originalUrl.startsWith('/api/v1/search/suggestions') ||
       req.originalUrl.startsWith('/api/pixiv/image-proxy') ||
-      req.originalUrl.startsWith('/api/games/thumb') ||
-      req.originalUrl.startsWith('/api/games/cover/') ||
-      req.originalUrl.startsWith('/api/manga/image-proxy') ||
+      req.originalUrl.startsWith('/api/manga/image') ||
+      req.originalUrl.startsWith('/api/m/') ||
+      req.originalUrl.startsWith('/api/p/') ||
+      req.originalUrl.startsWith('/api/h/') ||
+      req.originalUrl.startsWith('/api/t') ||
+      req.originalUrl.startsWith('/api/ai/') ||
+      req.originalUrl.startsWith('/api/proxy/tunnel') ||
+      req.originalUrl.startsWith('/api/meta/') ||
+      req.originalUrl.startsWith('/api/adult/') ||
+      req.originalUrl.startsWith('/api/x/') ||
+      req.originalUrl.startsWith('/api/system/') ||
       req.originalUrl.startsWith('/api/scratch/asset-proxy') ||
       req.originalUrl.startsWith('/api/scratch/net-proxy') ||
       req.originalUrl.startsWith('/api/proxy/asset') ||
@@ -20539,8 +21064,16 @@ app.listen(PORT, '0.0.0.0', () => {
       req.originalUrl.includes('/hls/') ||
       req.originalUrl.includes('/hls-gen/');
 
-    // 1. WAF Inspection
-    if (shieldRules.wafStrictMode) {
+    // 1. WAF Inspection (skip OPTIONS preflight, opaque media, tunnel, and AI chat endpoints)
+    if (
+      shieldRules.wafStrictMode &&
+      req.method !== 'OPTIONS' &&
+      !req.originalUrl.startsWith('/api/p/') &&
+      !req.originalUrl.startsWith('/api/m/') &&
+      !req.originalUrl.startsWith('/api/t') &&
+      !req.originalUrl.startsWith('/api/proxy/tunnel') &&
+      !req.originalUrl.startsWith('/api/ai/')
+    ) {
       const threat = detectWafThreat(req);
       if (threat) {
         shieldCounters.totalProxied += 1;

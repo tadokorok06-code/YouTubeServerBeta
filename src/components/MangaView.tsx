@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -29,6 +29,7 @@ import {
   probeApi,
   toServerProxiedImageUrl,
 } from '../lib/api';
+import { postOpaqueTunnelJson } from '../lib/tunnelClient';
 import { useAppSettings } from '../lib/appSettings';
 import { formatSafeDate } from '../lib/dateFormat';
 import { toggleFavoriteManga, useFavorites } from '../lib/favorites';
@@ -104,6 +105,72 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
   const [pageIdx, setPageIdx] = useState(0);
   const [failedPages, setFailedPages] = useState<Record<number, boolean>>({});
   const [pageRetryNonce, setPageRetryNonce] = useState<Record<number, number>>({});
+  const [pageDataUrls, setPageDataUrls] = useState<Record<number, string>>({});
+  const recoveringPageRef = useRef<Set<number>>(new Set());
+  const recoveryActiveCountRef = useRef<number>(0);
+  const recoveryQueueRef = useRef<Array<{ idx: number; rawSrc: string; isManual: boolean }>>([]);
+  const tunnelNeededRef = useRef<boolean>(false);
+  const readerPagesRef = useRef<string[]>([]);
+
+  const pumpRecoveryQueue = () => {
+    while (recoveryActiveCountRef.current < 3 && recoveryQueueRef.current.length > 0) {
+      const task = recoveryQueueRef.current.shift()!;
+      recoveryActiveCountRef.current += 1;
+      void (async () => {
+        try {
+          const data = await postOpaqueTunnelJson<{ ok?: boolean; dataUrl?: string }>(
+            'manga-image',
+            { src: task.rawSrc },
+            24_000,
+          );
+          if (data?.ok && data?.dataUrl && data.dataUrl.startsWith('data:image/')) {
+            tunnelNeededRef.current = true;
+            setPageDataUrls((prev) => ({ ...prev, [task.idx]: data.dataUrl! }));
+            setFailedPages((prev) => ({ ...prev, [task.idx]: false }));
+            // Silently warm the next page via base64 tunnel when school image proxy requires it
+            const nextIdx = task.idx + 1;
+            const nextRaw = readerPagesRef.current[nextIdx];
+            if (nextRaw && !recoveringPageRef.current.has(nextIdx) && nextIdx - task.idx === 1) {
+              recoverPageViaTunnel(nextIdx, nextRaw, false);
+            }
+            return;
+          }
+        } catch {
+          // try one quick retry on manual clicks or active page
+          if (task.isManual) {
+            try {
+              const retryData = await postOpaqueTunnelJson<{ ok?: boolean; dataUrl?: string }>(
+                'manga-image',
+                { src: task.rawSrc },
+                24_000,
+              );
+              if (retryData?.ok && retryData?.dataUrl && retryData.dataUrl.startsWith('data:image/')) {
+                setPageDataUrls((prev) => ({ ...prev, [task.idx]: retryData.dataUrl! }));
+                setFailedPages((prev) => ({ ...prev, [task.idx]: false }));
+                return;
+              }
+            } catch {
+              // fall through
+            }
+          }
+        } finally {
+          recoveringPageRef.current.delete(task.idx);
+          recoveryActiveCountRef.current = Math.max(0, recoveryActiveCountRef.current - 1);
+          pumpRecoveryQueue();
+        }
+        if (task.isManual) {
+          setFailedPages((prev) => ({ ...prev, [task.idx]: true }));
+        }
+      })();
+    }
+  };
+
+  const recoverPageViaTunnel = (idx: number, rawSrc: string, isManual = true) => {
+    if (!rawSrc || recoveringPageRef.current.has(idx)) return;
+    recoveringPageRef.current.add(idx);
+    recoveryQueueRef.current.push({ idx, rawSrc, isManual });
+    pumpRecoveryQueue();
+  };
 
   useEffect(() => {
     if (externalSearchQuery.trim()) {
@@ -124,13 +191,37 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
     setError(null);
     setBrokenThumbs({});
     try {
-      const endpoint = q.trim()
-        ? `/api/manga/search?source=${encodeURIComponent(src)}&content=${encodeURIComponent(content)}&q=${encodeURIComponent(q.trim())}&page=${p}`
-        : `/api/manga/list?source=${encodeURIComponent(src)}&mode=${encodeURIComponent(mode)}&content=${encodeURIComponent(content)}&page=${p}`;
-      const res = await probeApi<MangaListResponse>(endpoint);
-      setItems(res.data.items || []);
+      let listItems: MangaItem[] = [];
+      let tunOk = false;
+      for (let attempt = 0; attempt < 2 && !tunOk; attempt++) {
+        try {
+          const tun = await postOpaqueTunnelJson<MangaListResponse>(
+            q.trim() ? 'manga-search' : 'manga-list',
+            {
+              source: src,
+              mode,
+              content,
+              q: q.trim(),
+              page: p,
+            },
+            24_000,
+          );
+          listItems = tun.items || [];
+          tunOk = true;
+        } catch {
+          if (attempt === 0) await new Promise((r) => window.setTimeout(r, 250));
+        }
+      }
+      if (!tunOk) {
+        const endpoint = q.trim()
+          ? `/api/manga/search?source=${encodeURIComponent(src)}&content=${encodeURIComponent(content)}&q=${encodeURIComponent(q.trim())}&page=${p}`
+          : `/api/manga/list?source=${encodeURIComponent(src)}&mode=${encodeURIComponent(mode)}&content=${encodeURIComponent(content)}&page=${p}`;
+        const res = await probeApi<MangaListResponse>(endpoint);
+        listItems = res.data.items || [];
+      }
+      setItems(listItems);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '漫画一覧の取得に失敗しました');
+      setError(err instanceof Error ? err.message : '漫画一覧の取得に失敗しました。再試行してください。');
     } finally {
       setLoading(false);
     }
@@ -182,17 +273,46 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
     setPageIdx(0);
     setFailedPages({});
     setPageRetryNonce({});
+    setPageDataUrls({});
+    recoveringPageRef.current.clear();
+    recoveryQueueRef.current = [];
+    tunnelNeededRef.current = false;
+    readerPagesRef.current = [];
     try {
-      const chParam = chapterUrl ? `&chapterUrl=${encodeURIComponent(chapterUrl)}` : '';
-      const res = await probeApi<{ ok: boolean; detail: MangaDetail }>(
-        `/api/manga/detail?source=${encodeURIComponent(item.source)}&url=${encodeURIComponent(item.url)}&id=${encodeURIComponent(item.id)}${chParam}`,
-      );
-      setReaderDetail(res.data.detail);
-      if (!res.data.detail?.pages?.length) {
+      let detailData: MangaDetail | null = null;
+      let tunOk = false;
+      for (let attempt = 0; attempt < 2 && !tunOk; attempt++) {
+        try {
+          const tun = await postOpaqueTunnelJson<{ ok: boolean; detail: MangaDetail }>(
+            'manga-detail',
+            {
+              source: item.source,
+              url: item.url,
+              id: item.id,
+              chapterUrl: chapterUrl || '',
+            },
+            26_000,
+          );
+          detailData = tun.detail || null;
+          tunOk = true;
+        } catch {
+          if (attempt === 0) await new Promise((r) => window.setTimeout(r, 250));
+        }
+      }
+      if (!tunOk) {
+        const chParam = chapterUrl ? `&chapterUrl=${encodeURIComponent(chapterUrl)}` : '';
+        const res = await probeApi<{ ok: boolean; detail: MangaDetail }>(
+          `/api/manga/detail?source=${encodeURIComponent(item.source)}&url=${encodeURIComponent(item.url)}&id=${encodeURIComponent(item.id)}${chParam}`,
+        );
+        detailData = res.data.detail || null;
+      }
+      readerPagesRef.current = detailData?.pages || [];
+      setReaderDetail(detailData);
+      if (!detailData?.pages?.length) {
         setReaderError('この作品のページ画像を抽出できませんでした。別作品または別話をお試しください。');
       }
     } catch (err) {
-      setReaderError(err instanceof Error ? err.message : '漫画データの取得に失敗しました');
+      setReaderError(err instanceof Error ? err.message : '漫画データの取得に失敗しました。再試行してください。');
     } finally {
       setReaderLoading(false);
     }
@@ -206,9 +326,20 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialMangaRef]);
 
-  // Preload next 3 reader pages in paged mode
+  // Preload next 3 reader pages in paged mode (and silently tunnel-prefetch if direct images were blocked)
   useEffect(() => {
     if (!readerDetail?.pages?.length) return;
+    readerPagesRef.current = readerDetail.pages;
+    if (tunnelNeededRef.current) {
+      for (let offset = 0; offset <= 2; offset++) {
+        const targetIdx = pageIdx + offset;
+        const targetRaw = readerDetail.pages[targetIdx];
+        if (targetRaw && !pageDataUrls[targetIdx]) {
+          recoverPageViaTunnel(targetIdx, targetRaw, false);
+        }
+      }
+      return;
+    }
     for (let offset = 1; offset <= 3; offset++) {
       const next = readerDetail.pages[pageIdx + offset];
       if (next) {
@@ -217,6 +348,7 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
         preload.src = toServerProxiedImageUrl(next, settings.imageProxyCdn);
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readerDetail, pageIdx, settings.imageProxyCdn]);
 
   // Keyboard support inside reader
@@ -917,26 +1049,34 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                   </div>
                 ) : (
                   <img
-                    key={`${readerDetail.pages[pageIdx]}-${settings.imageProxyCdn}-${pageRetryNonce[pageIdx] || 0}`}
+                    key={`${readerDetail.pages[pageIdx]}-${settings.imageProxyCdn}-${pageRetryNonce[pageIdx] || 0}-${pageDataUrls[pageIdx] ? 'b64' : 'url'}`}
                     src={(() => {
+                      if (pageDataUrls[pageIdx]) return pageDataUrls[pageIdx];
                       const base = toServerProxiedImageUrl(readerDetail.pages[pageIdx], settings.imageProxyCdn);
                       const n = pageRetryNonce[pageIdx];
                       return n ? `${base}${base.includes('?') ? '&' : '?'}_retry=${n}` : base;
                     })()}
                     alt={`${displayReaderTitle} - p.${pageIdx + 1}`}
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={(e) => {
                       const el = e.currentTarget;
+                      if ((el.getAttribute('src') || '').startsWith('data:image/')) {
+                        setFailedPages((prev) => ({ ...prev, [pageIdx]: true }));
+                        return;
+                      }
                       const raw = readerDetail.pages[pageIdx];
                       const next = nextServerMangaFallbackUrl(
                         raw,
                         el.getAttribute('src') || el.src,
                         settings.imageProxyCdn,
                       );
-                      if (next) {
+                      if (next && !tunnelNeededRef.current) {
+                        // Also kick off background tunnel recovery in case proxy blocks /api/m/ completely
+                        if (next.includes('fb=2')) recoverPageViaTunnel(pageIdx, raw, false);
                         el.src = next;
                       } else {
-                        setFailedPages((prev) => ({ ...prev, [pageIdx]: true }));
+                        recoverPageViaTunnel(pageIdx, raw, true);
                       }
                     }}
                     className="max-h-[calc(100vh-110px)] w-auto max-w-full object-contain"
@@ -1037,26 +1177,32 @@ export function MangaView({ externalSearchQuery = '', initialMangaRef }: MangaVi
                     </div>
                   ) : (
                     <img
-                      key={`${src}-${idx}-${settings.imageProxyCdn}-${pageRetryNonce[idx] || 0}`}
+                      key={`${src}-${idx}-${settings.imageProxyCdn}-${pageRetryNonce[idx] || 0}-${pageDataUrls[idx] ? 'b64' : 'url'}`}
                       src={(() => {
+                        if (pageDataUrls[idx]) return pageDataUrls[idx];
                         const base = toServerProxiedImageUrl(src, settings.imageProxyCdn);
                         const n = pageRetryNonce[idx];
                         return n ? `${base}${base.includes('?') ? '&' : '?'}_retry=${n}` : base;
                       })()}
                       alt={`Page ${idx + 1}`}
                       loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={(e) => {
                         const el = e.currentTarget;
+                        if ((el.getAttribute('src') || '').startsWith('data:image/')) {
+                          setFailedPages((prev) => ({ ...prev, [idx]: true }));
+                          return;
+                        }
                         const next = nextServerMangaFallbackUrl(
                           src,
                           el.getAttribute('src') || el.src,
                           settings.imageProxyCdn,
                         );
-                        if (next) {
+                        if (next && !tunnelNeededRef.current) {
                           el.src = next;
                         } else {
-                          setFailedPages((prev) => ({ ...prev, [idx]: true }));
+                          recoverPageViaTunnel(idx, src, true);
                         }
                       }}
                       className="w-full h-auto rounded bg-zinc-900"

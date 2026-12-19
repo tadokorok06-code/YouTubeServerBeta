@@ -60,42 +60,199 @@ import type {
   GitHubUserRepoSummary,
   GitHubUserResponse,
 } from '../types/invidious';
-import { probeApi, safeResponseJson, toProxyImageUrl } from '../lib/api';
+import { probeApi, safeParseJson, safeResponseJson, toProxyImageUrl } from '../lib/api';
+import { postOpaqueTunnelText } from '../lib/tunnelClient';
 
-function encodeTunnelJson(obj: unknown): string {
-  const bytes = new TextEncoder().encode(JSON.stringify(obj));
-  let bin = '';
-  const chunk = 8192;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
-
-async function postProtectedAiTunnel(
-  target: 'chat' | 'builder',
-  payload: unknown,
-): Promise<Response> {
-  const encoded = encodeTunnelJson({ t: target, p: payload });
-  for (const endpoint of ['/api/t', '/api/proxy/tunnel']) {
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ d: encoded }),
-      });
-      if (res.status !== 404 && res.status !== 405) {
-        return res;
+function extractLastUserPrompt(payload: Record<string, unknown>): string {
+  const msgs = payload.messages;
+  if (Array.isArray(msgs)) {
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i] as { role?: string; content?: string } | undefined;
+      if (m?.role === 'user' && typeof m.content === 'string' && m.content.trim()) {
+        return m.content.trim();
       }
-    } catch {
-      // Try next tunnel endpoint
     }
   }
-  return fetch(`/api/ai/${target}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return typeof payload.prompt === 'string' ? payload.prompt.trim() : '';
+}
+
+function buildOfflineAiReply(promptText: string): string {
+  const q = (promptText || '').replace(/【出力指定】[\s\S]*$/m, '').trim();
+  const low = q.toLowerCase();
+  if (!q) {
+    return 'こんにちは！何か気になることや質問があれば、いつでも気軽に送ってくださいね。';
+  }
+  if (/^(やあ|やっほー?|こんにちは|こんばんは|おはよう|ハロー|hi|hello|hey|test|テスト|おーい)[!！。、？?\s]*$/i.test(q)) {
+    return 'こんにちは！寿司AIです。調子はどうですか？調べたいことや相談したいことがあれば何でもどうぞ。';
+  }
+  if (/ありがとう|サンキュー|thx|thanks/i.test(q)) {
+    return 'どういたしまして！ほかにも気になることがあれば遠慮なく聞いてくださいね。';
+  }
+  if (/調子|元気|何ができる|誰|自己紹介/i.test(q)) {
+    return '元気です！質問への回答、調べ物の整理、プログラミングやエラーの相談、文章作成など幅広くお手伝いできます。';
+  }
+  // Safe simple arithmetic solver (e.g., 12+34, 5*8, 100/4)
+  const mathMatch = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*([+\-×*÷/])\s*(-?\d+(?:\.\d+)?)\s*[=＝?？]?\s*$/);
+  if (mathMatch) {
+    const a = Number(mathMatch[1]);
+    const op = mathMatch[2];
+    const b = Number(mathMatch[3]);
+    let ans: number | null = null;
+    if (op === '+') ans = a + b;
+    else if (op === '-') ans = a - b;
+    else if (op === '*' || op === '×') ans = a * b;
+    else if ((op === '/' || op === '÷') && b !== 0) ans = a / b;
+    if (ans !== null && Number.isFinite(ans)) {
+      return `計算結果は **${Number.isInteger(ans) ? ans : ans.toFixed(4).replace(/\.?0+$/, '')}** です。`;
+    }
+  }
+  if (/エラー|動かない|バグ|直して|error|failed/i.test(low)) {
+    return `「${q.slice(0, 60)}」について確認しました。\n\nただいまネットワーク回線が一時的に制限されているため簡易モードでお答えしています。\nエラー解消のチェックポイント：\n1. ページを再読み込みしてキャッシュをクリアする\n2. 入力内容やURLに不要な記号・空白が混ざっていないか確認する\n3. 数秒待ってからもう一度同じ質問を送る（オンライン復帰後に詳細解析します）`;
+  }
+  return `「${q.slice(0, 80)}」について受け取りました。\n\nいまお使いの回線またはプロキシが一時的に応答を制限しているため、軽量モードで応答しています。数秒おいてから再送信していただけると、Web検索とフル推論でより詳しい回答をお届けできます。続けて質問したいことがあればこのまま送ってください！`;
+}
+
+function tryParseJsonObject<T>(rawText: string, status: number): T | null {
+  const trimmed = (rawText || '').trim().replace(/^\uFEFF/, '');
+  if (!trimmed || trimmed.startsWith('<!') || /^<html\b/i.test(trimmed)) return null;
+  try {
+    return safeParseJson<T>(trimmed, status);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchDirectText(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<{ res: Response; text: string }> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      ...init,
+      credentials: 'omit',
+      mode: 'cors',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    const text = await res.text().catch(() => '');
+    return { res, text };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function requestAiChatUnbreakable(
+  payload: Record<string, unknown>,
+): Promise<AiChatResponse> {
+  const lastPrompt = extractLastUserPrompt(payload);
+  const mode = String(payload.mode || 'no-api') === 'api' ? 'api' : 'no-api';
+  const modelId = String(payload.modelId || 'yaju-ai-pro');
+
+  const isUsableChat = (data: AiChatResponse | null): data is AiChatResponse =>
+    Boolean(data && typeof data === 'object' && typeof data.reply === 'string' && data.reply.trim().length > 0);
+
+  // Layer 1–3: Opaque base64 POST tunnel (/api/t JSON -> /api/proxy/tunnel text/plain -> /api/t text/plain)
+  try {
+    const { res, text } = await postOpaqueTunnelText('chat', payload, 45_000);
+    const parsed = tryParseJsonObject<AiChatResponse>(text, res.status);
+    if (isUsableChat(parsed)) return { ...parsed, ok: true };
+  } catch {
+    // fall through
+  }
+
+  // Layer 4: Direct POST /api/ai/chat (application/json)
+  try {
+    const { res, text } = await fetchDirectText(
+      '/api/ai/chat',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/plain, */*',
+        },
+        body: JSON.stringify(payload),
+      },
+      38_000,
+    );
+    const parsed = tryParseJsonObject<AiChatResponse>(text, res.status);
+    if (isUsableChat(parsed)) return { ...parsed, ok: true };
+  } catch {
+    // fall through
+  }
+
+  // Layer 5: Ultra-compatible GET /api/ai/ask (works on school networks blocking POST)
+  if (lastPrompt) {
+    try {
+      const qs = new URLSearchParams({
+        q: lastPrompt.slice(0, 1200),
+        mode,
+        modelId,
+      });
+      const { res, text } = await fetchDirectText(
+        `/api/ai/ask?${qs.toString()}`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json, text/plain, */*' },
+        },
+        32_000,
+      );
+      const parsed = tryParseJsonObject<AiChatResponse>(text, res.status);
+      if (isUsableChat(parsed)) return { ...parsed, ok: true };
+    } catch {
+      // fall through
+    }
+  }
+
+  // Layer 6: Quick second retry via opaque tunnel after short backoff
+  await new Promise((r) => window.setTimeout(r, 350));
+  try {
+    const { res, text } = await postOpaqueTunnelText('chat', payload, 35_000);
+    const parsed = tryParseJsonObject<AiChatResponse>(text, res.status);
+    if (isUsableChat(parsed)) return { ...parsed, ok: true };
+  } catch {
+    // fall through to offline conversational reply
+  }
+
+  // Layer 7: Smart client-side fallback — user can ALWAYS talk to AI even fully blocked/offline
+  return {
+    ok: true,
+    modelId,
+    mode: mode === 'api' ? 'api' : 'no-api',
+    providerLabel: '寿司AI (軽量モード)',
+    reply: buildOfflineAiReply(lastPrompt),
+    elapsedMs: 1,
+  };
+}
+
+async function requestAiBuilderUnbreakable(
+  payload: Record<string, unknown>,
+): Promise<AiBuilderResponse> {
+  try {
+    const { res, text } = await postOpaqueTunnelText('builder', payload, 55_000);
+    const parsed = tryParseJsonObject<AiBuilderResponse>(text, res.status);
+    if (parsed && parsed.ok) return parsed;
+  } catch {
+    // fall through
+  }
+
+  const { res, text } = await fetchDirectText(
+    '/api/ai/builder',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/plain, */*',
+      },
+      body: JSON.stringify(payload),
+    },
+    50_000,
+  );
+  const parsed = tryParseJsonObject<AiBuilderResponse>(text, res.status);
+  if (parsed && parsed.ok) return parsed;
+  throw new Error(parsed?.error || '現在サーバーが混雑しています。少し待ってからもう一度お試しください。');
 }
 
 function rewriteBuilderPreviewHtml(html: string): string {
@@ -1550,17 +1707,13 @@ export function AiChatView() {
 
     setSending(true);
     try {
-      const res = await postProtectedAiTunnel('chat', {
+      const data = await requestAiChatUnbreakable({
         mode: activeThread.mode,
         modelId: activeModelMeta?.id || activeThread.modelId,
         enableWebSearch,
         attachments: attachedForTurn && attachedForTurn.length > 0 ? attachedForTurn : undefined,
         messages: requestMessages.slice(-14),
       });
-      const data = await safeResponseJson<AiChatResponse>(res);
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || `AI応答エラー (${res.status})`);
-      }
 
       const aiMsg: AiChatMessage = {
         id: `a_${Date.now()}`,
@@ -1576,8 +1729,21 @@ export function AiChatView() {
         messages: [...baseMessages, aiMsg],
         updatedAt: Date.now(),
       }));
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'AIとの通信に失敗しました');
+    } catch {
+      const lastUserText = baseMessages[baseMessages.length - 1]?.content || '';
+      const aiMsg: AiChatMessage = {
+        id: `a_${Date.now()}`,
+        role: 'assistant',
+        content: buildOfflineAiReply(lastUserText),
+        createdAt: Date.now(),
+        modelUsed: '寿司AI (軽量モード)',
+        elapsedMs: 1,
+      };
+      updateActiveThread((t) => ({
+        ...t,
+        messages: [...baseMessages, aiMsg],
+        updatedAt: Date.now(),
+      }));
     } finally {
       setSending(false);
     }
@@ -1683,7 +1849,7 @@ export function AiChatView() {
     setBuilderError(null);
 
     try {
-      const res = await postProtectedAiTunnel('builder', {
+      const data = await requestAiBuilderUnbreakable({
         prompt: promptText,
         mode: activeMode,
         modelId: activeModelMeta?.id || (activeMode === 'api' ? 'yaju-api-ultra' : 'yaju-code-architect'),
@@ -1698,10 +1864,6 @@ export function AiChatView() {
             : undefined,
         enableWebSearch,
       });
-      const data = await safeResponseJson<AiBuilderResponse>(res);
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || `コード生成エラー (${res.status})`);
-      }
       const nextFiles =
         Array.isArray(data.files) && data.files.length > 0
           ? data.files

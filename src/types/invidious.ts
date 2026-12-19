@@ -1287,3 +1287,70 @@ export interface NiconicoListResponse {
   items: NiconicoVideoItem[];
   elapsedMs: number;
 }
+
+// ---------------------------------------------------------------------------
+// X (Twitter) Posts Viewer (Separate from video save ranking)
+// ---------------------------------------------------------------------------
+export type XPostSearchMode = 'top' | 'latest' | 'media';
+
+export interface XPostMedia {
+  type: 'image' | 'video';
+  url: string;
+  rawUrl?: string;
+}
+
+export interface XPostItem {
+  id: string;
+  text: string;
+  authorName: string;
+  handle: string;
+  avatarUrl: string;
+  verified?: boolean;
+  tweetUrl: string;
+  createdAt: number;
+  createdLabel: string;
+  replyCount: number;
+  rtCount: number;
+  likeCount: number;
+  media: XPostMedia[];
+  hashtags: string[];
+  mentions: string[];
+  possiblySensitive?: boolean;
+}
+
+export interface XUserProfile {
+  name: string;
+  handle: string;
+  bio: string;
+  location?: string;
+  website?: string;
+  avatarUrl: string;
+  bannerUrl?: string;
+  followers: number;
+  following: number;
+  tweets: number;
+  likes?: number;
+  joined?: string;
+  verified?: boolean;
+  profileUrl: string;
+}
+
+export interface XPostsSearchResponse {
+  ok: boolean;
+  query: string;
+  mode: XPostSearchMode;
+  page: number;
+  totalCount: number;
+  trends: string[];
+  posts: XPostItem[];
+  elapsedMs: number;
+  error?: string;
+}
+
+export interface XPostsUserResponse {
+  ok: boolean;
+  profile: XUserProfile;
+  posts: XPostItem[];
+  elapsedMs: number;
+  error?: string;
+}

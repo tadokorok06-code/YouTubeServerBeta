@@ -1,11 +1,17 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { ChevronRight, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import type { PersonalizedFeedResponse, SearchVideoItem } from '../types/invidious';
-import { probeApi, preloadNextVideos } from '../lib/api';
+import {
+  formatCompactNumber,
+  preloadNextVideos,
+  probeApi,
+  toProxyImageUrl,
+} from '../lib/api';
 import { useAppSettings } from '../lib/appSettings';
 import { translateTexts } from '../lib/translator';
 import { clearWatchHistory, getWatchHistory } from '../lib/watchHistory';
 import { VideoCard } from './VideoCard';
+import { ShortsView } from './ShortsView';
 
 interface ExplorerViewProps {
   externalSearchQuery?: string;
@@ -17,6 +23,7 @@ interface ExplorerViewProps {
 
 const CATEGORIES = [
   { id: 'Recommended', label: 'すべて / おすすめ' },
+  { id: 'Shorts', label: 'ショート' },
   { id: '4K', label: '4K UHD' },
   { id: 'Default', label: '急上昇' },
   { id: 'Music', label: '音楽' },
@@ -38,6 +45,26 @@ const SORT_OPTIONS = [
   { id: 'rating', label: '評価順' },
 ] as const;
 
+function ShortsBadgeIcon({ className = 'h-6 w-6' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <path
+        fill="#ff0033"
+        d="M17.77 10.32l-1.2-.5L18 9.06c1.84-.96 2.53-3.23 1.56-5.06s-3.24-2.53-5.07-1.56L6 6.94c-1.29.68-2.07 2.04-2 3.49.07 1.42.93 2.67 2.22 3.25.03.01 1.2.5 1.2.5L6 14.93c-1.83.97-2.53 3.24-1.56 5.07.97 1.83 3.24 2.53 5.07 1.56l8.5-4.5c1.29-.68 2.06-2.04 1.99-3.49-.07-1.42-.94-2.68-2.23-3.25z"
+      />
+      <path fill="#ffffff" d="M10 14.65v-5.3L15 12l-5 2.65z" />
+    </svg>
+  );
+}
+
+function getShortThumbUrl(item: SearchVideoItem): string {
+  const raw =
+    item.videoThumbnails?.find((t) => t.quality === 'high' || t.quality === 'medium')?.url ||
+    item.videoThumbnails?.[0]?.url ||
+    `https://i.ytimg.com/vi/${item.videoId}/oar2.jpg`;
+  return toProxyImageUrl(raw);
+}
+
 export function ExplorerView({
   externalSearchQuery = '',
   initialCategory,
@@ -52,6 +79,8 @@ export function ExplorerView({
   const [sortBy, setSortBy] = useState<string>('relevance');
   const [settings] = useAppSettings();
   const [videos, setVideos] = useState<SearchVideoItem[]>([]);
+  const [shorts, setShorts] = useState<SearchVideoItem[]>([]);
+  const [selectedShortId, setSelectedShortId] = useState<string | null>(null);
   const [translatedTitles, setTranslatedTitles] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -65,8 +94,46 @@ export function ExplorerView({
   useEffect(() => {
     if (initialCategory) {
       setCategory(initialCategory);
+      if (initialCategory !== 'Shorts') setSelectedShortId(null);
     }
   }, [initialCategory]);
+
+  // If user searches from global header while watching Shorts inline, return to unified search view
+  useEffect(() => {
+    if (externalSearchQuery.trim()) {
+      setSelectedShortId(null);
+      if (category === 'Shorts') setCategory('Recommended');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalSearchQuery]);
+
+  const loadShortsShelf = async (searchTerm: string, cat: string) => {
+    if (cat === 'Shorts') return;
+    try {
+      const qs = new URLSearchParams({ limit: '12' });
+      const catHint =
+        searchTerm.trim() ||
+        (cat === 'Music'
+          ? '音楽 ショート'
+          : cat === 'Gaming'
+            ? 'ゲーム ショート'
+            : cat === 'Tech'
+              ? 'テック ガジェット ショート'
+              : '');
+      if (catHint) qs.set('q', catHint);
+      const res = await probeApi<SearchVideoItem[] | { ok?: boolean; items?: SearchVideoItem[] }>(
+        `/api/v1/shorts?${qs.toString()}`,
+      );
+      const list = Array.isArray(res.data)
+        ? res.data
+        : Array.isArray(res.data?.items)
+          ? res.data.items
+          : [];
+      setShorts(list.slice(0, 12));
+    } catch {
+      // Keep existing shelf silent if unavailable
+    }
+  };
 
   const loadFeed = async (
     searchTerm: string,
@@ -75,8 +142,13 @@ export function ExplorerView({
     sort: string,
     refresh = false,
   ) => {
+    if (cat === 'Shorts') {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
+    void loadShortsShelf(searchTerm, cat);
     try {
       if (!searchTerm.trim() && cat === 'Recommended') {
         const history = getWatchHistory().slice(0, 25);
@@ -114,6 +186,7 @@ export function ExplorerView({
 
   useEffect(() => {
     loadFeed(externalSearchQuery, category, region, sortBy);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalSearchQuery, category, region, sortBy]);
 
   useEffect(() => {
@@ -145,6 +218,99 @@ export function ExplorerView({
     loadFeed('', 'Recommended', region, sortBy, true);
   };
 
+  // Inline YouTube Shorts viewer when user clicks a Short card or the "ショート" chip
+  if (selectedShortId || category === 'Shorts') {
+    return (
+      <ShortsView
+        initialVideoId={selectedShortId || undefined}
+        initialQuery={externalSearchQuery.trim() || undefined}
+        onBack={() => {
+          setSelectedShortId(null);
+          if (category === 'Shorts') setCategory('Recommended');
+        }}
+        onSelectVideo={(vid) => {
+          setSelectedShortId(null);
+          onSelectVideo(vid);
+        }}
+        onSelectChannel={(cid) => {
+          setSelectedShortId(null);
+          onSelectChannel(cid);
+        }}
+      />
+    );
+  }
+
+  const topVideos = videos.slice(0, 8);
+  const restVideos = videos.slice(8);
+
+  const renderShortsShelf = () => {
+    if (shorts.length === 0) return null;
+    return (
+      <section className="my-2 border-y border-zinc-200 dark:border-[#272727] py-5">
+        <div className="mb-3.5 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setCategory('Shorts')}
+            className="flex items-center gap-2 text-left group"
+          >
+            <ShortsBadgeIcon className="h-6 w-6 shrink-0" />
+            <h2 className="text-[19px] font-bold tracking-tight text-[#0f0f0f] dark:text-[#f1f1f1] group-hover:text-[#ff0033] transition-colors">
+              ショート
+            </h2>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCategory('Shorts')}
+            className="flex items-center gap-1 rounded-full px-3 py-1.5 text-[13px] font-semibold text-[#0f0f0f] dark:text-[#f1f1f1] hover:bg-[#f2f2f2] dark:hover:bg-[#272727] transition-colors whitespace-nowrap shrink-0"
+          >
+            <span>すべて見る</span>
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x snap-mandatory">
+          {shorts.map((s) => (
+            <button
+              key={`shelf-${s.videoId}`}
+              type="button"
+              onClick={() => setSelectedShortId(s.videoId)}
+              className="group flex w-[160px] sm:w-[184px] lg:w-[200px] shrink-0 snap-start flex-col gap-2 text-left"
+            >
+              <div className="relative aspect-[9/16] w-full overflow-hidden rounded-xl bg-[#f2f2f2] dark:bg-[#272727]">
+                <img
+                  src={getShortThumbUrl(s)}
+                  alt={s.title}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const el = e.currentTarget;
+                    if (!el.dataset.fb) {
+                      el.dataset.fb = '1';
+                      el.src = toProxyImageUrl(`https://i.ytimg.com/vi/${s.videoId}/hqdefault.jpg`);
+                    }
+                  }}
+                  className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                />
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
+              </div>
+              <div className="flex flex-col gap-0.5 px-0.5">
+                <p className="text-[14px] font-semibold leading-snug text-[#0f0f0f] dark:text-[#f1f1f1] line-clamp-2 group-hover:text-[#ff0033] transition-colors">
+                  {s.title}
+                </p>
+                {s.viewCount > 0 && (
+                  <p className="text-[12px] text-[#606060] dark:text-[#aaaaaa] tabular-nums">
+                    {formatCompactNumber(s.viewCount)}回視聴
+                  </p>
+                )}
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+    );
+  };
+
   return (
     <div className="flex flex-col gap-5">
       {/* YouTube Sticky Category Chip Strip */}
@@ -160,15 +326,17 @@ export function ExplorerView({
                   if (externalSearchQuery.trim() && onClearExternalSearch) {
                     onClearExternalSearch();
                   }
+                  setSelectedShortId(null);
                   setCategory(cat.id);
                 }}
-                className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex items-center gap-1.5 min-h-[38px] rounded-lg px-3.5 py-1.5 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-[#0f0f0f] text-white dark:bg-[#f1f1f1] dark:text-[#0f0f0f]'
                     : 'bg-[#f2f2f2] text-[#0f0f0f] hover:bg-[#e5e5e5] dark:bg-[#272727] dark:text-[#f1f1f1] dark:hover:bg-[#3f3f3f]'
                 }`}
               >
-                {cat.label}
+                {cat.id === 'Shorts' && <ShortsBadgeIcon className="h-4 w-4" />}
+                <span>{cat.label}</span>
               </button>
             );
           })}
@@ -289,7 +457,7 @@ export function ExplorerView({
       )}
 
       {/* Empty */}
-      {!loading && !error && videos.length === 0 && (
+      {!loading && !error && videos.length === 0 && shorts.length === 0 && (
         <div className="flex flex-col items-center justify-center gap-3 rounded-xl bg-[#f2f2f2] dark:bg-[#1f1f1f] py-16 px-6 text-center">
           <p className="text-sm font-semibold text-[#0f0f0f] dark:text-[#f1f1f1]">
             動画が見つかりませんでした
@@ -309,19 +477,39 @@ export function ExplorerView({
         </div>
       )}
 
-      {/* YouTube 4-Column Responsive Grid */}
-      {!loading && !error && videos.length > 0 && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
-          {videos.map((v, idx) => (
-            <VideoCard
-              key={`${v.videoId}-${idx}`}
-              video={v}
-              displayTitle={translatedTitles[v.videoId]}
-              onSelectVideo={onSelectVideo}
-              onSelectChannel={onSelectChannel}
-            />
-          ))}
-        </div>
+      {/* Official YouTube Unified Feed: Top 8 Regular Videos -> Shorts Shelf -> Remaining Videos */}
+      {!loading && !error && (videos.length > 0 || shorts.length > 0) && (
+        <>
+          {topVideos.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
+              {topVideos.map((v, idx) => (
+                <VideoCard
+                  key={`${v.videoId}-${idx}`}
+                  video={v}
+                  displayTitle={translatedTitles[v.videoId]}
+                  onSelectVideo={onSelectVideo}
+                  onSelectChannel={onSelectChannel}
+                />
+              ))}
+            </div>
+          )}
+
+          {renderShortsShelf()}
+
+          {restVideos.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
+              {restVideos.map((v, idx) => (
+                <VideoCard
+                  key={`${v.videoId}-r-${idx}`}
+                  video={v}
+                  displayTitle={translatedTitles[v.videoId]}
+                  onSelectVideo={onSelectVideo}
+                  onSelectChannel={onSelectChannel}
+                />
+              ))}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

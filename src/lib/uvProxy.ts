@@ -1,4 +1,4 @@
-// Shared Ultraviolet (UV) + BareMux runtime initializer for ProxyView and GamesView
+// Shared Ultraviolet (UV) + BareMux runtime initializer for ProxyView
 
 declare global {
   interface Window {

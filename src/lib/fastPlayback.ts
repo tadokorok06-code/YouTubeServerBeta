@@ -55,9 +55,9 @@ export function attachFastHlsVideo(opts: FastAttachOptions): FastAttachHandle {
     hlsLoader,
     fallbackUrls = [],
     startAtSeconds = 0,
-    minBufferTriggerSeconds = 0.4,
+    minBufferTriggerSeconds = 0.15,
     autoPlay = true,
-    stallTimeoutMs = 6500,
+    stallTimeoutMs = 5500,
     onAutoMuted,
     onInstantStarted,
     onFatalError,
@@ -100,6 +100,7 @@ export function attachFastHlsVideo(opts: FastAttachOptions): FastAttachHandle {
   let stallTimer: number | null = null;
   let networkRetryCount = 0;
   let mediaRetryCount = 0;
+  let workerDisabled = false;
 
   const clearStallTimer = () => {
     if (stallTimer !== null) {
@@ -185,22 +186,26 @@ export function attachFastHlsVideo(opts: FastAttachOptions): FastAttachHandle {
 
     if (entry.mode === 'hlsjs' && Hls.isSupported()) {
       hls = new Hls({
-        enableWorker: true,
+        enableWorker: !workerDisabled,
         lowLatencyMode: false,
         startFragPrefetch: true,
         capLevelToPlayerSize: false,
-        maxBufferLength: 16,
-        maxMaxBufferLength: 45,
+        maxBufferLength: 14,
+        maxMaxBufferLength: 40,
         maxBufferSize: 36 * 1024 * 1024,
-        backBufferLength: 15,
+        backBufferLength: 12,
         maxBufferHole: 0.6,
+        maxFragLookUpTolerance: 0.25,
         nudgeMaxRetry: 5,
-        fragLoadingMaxRetry: 3,
-        fragLoadingRetryDelay: 320,
-        manifestLoadingMaxRetry: 3,
-        manifestLoadingRetryDelay: 280,
-        abrEwmaDefaultEstimate: 4_500_000,
+        fragLoadingMaxRetry: 4,
+        fragLoadingRetryDelay: 160,
+        manifestLoadingMaxRetry: 4,
+        manifestLoadingRetryDelay: 140,
+        abrEwmaDefaultEstimate: 6_500_000,
         startPosition: startAtSeconds > 0 ? startAtSeconds : 0,
+        xhrSetup: (xhr: XMLHttpRequest) => {
+          xhr.withCredentials = false;
+        },
         ...(hlsLoader ? { loader: hlsLoader } : {}),
       });
       onHlsInstance?.(hls);
@@ -217,16 +222,24 @@ export function attachFastHlsVideo(opts: FastAttachOptions): FastAttachHandle {
 
       hls.on(Hls.Events.ERROR, (_ev, data) => {
         if (destroyed || !data.fatal) return;
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetryCount < 2) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetryCount < 3) {
           networkRetryCount += 1;
           window.setTimeout(() => {
             if (!destroyed) hls?.startLoad();
-          }, 280 * networkRetryCount);
+          }, 260 * networkRetryCount);
           return;
         }
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetryCount < 2) {
           mediaRetryCount += 1;
           hls?.recoverMediaError();
+          return;
+        }
+        if (!workerDisabled) {
+          workerDisabled = true;
+          destroyCurrentHls();
+          networkRetryCount = 0;
+          mediaRetryCount = 0;
+          mountCurrent();
           return;
         }
         advanceOrFail(data.details || 'HLS再生エラーが発生しました');
@@ -381,12 +394,15 @@ export class BackgroundPreplayPool {
 
     if (isHls && Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: true,
+        enableWorker: false,
         startFragPrefetch: true,
         maxBufferLength: 6,
-        maxMaxBufferLength: 10,
-        maxBufferSize: 12 * 1024 * 1024,
+        maxMaxBufferLength: 12,
+        maxBufferSize: 14 * 1024 * 1024,
         abrEwmaDefaultEstimate: 4_000_000,
+        xhrSetup: (xhr: XMLHttpRequest) => {
+          xhr.withCredentials = false;
+        },
         ...(hlsLoader ? { loader: hlsLoader } : {}),
       });
       entry.hls = hls;

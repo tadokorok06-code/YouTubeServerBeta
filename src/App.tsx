@@ -9,7 +9,6 @@ import {
   Eye,
   Film,
   Flame,
-  Gamepad2,
   Globe,
   Heart,
   Home,
@@ -17,6 +16,7 @@ import {
   Languages,
   LayoutGrid,
   Menu,
+  MessageSquareText,
   Moon,
   RefreshCw,
   Search,
@@ -46,17 +46,18 @@ import { FavoritesView } from './components/FavoritesView';
 import { SettingsModal } from './components/SettingsModal';
 import { AiChatView } from './components/AiChatView';
 import { ScratchView } from './components/ScratchView';
-import { GamesView } from './components/GamesView';
 import { ProxyView } from './components/ProxyView';
 import { ShortsView } from './components/ShortsView';
 import { AdultVideoView } from './components/AdultVideoView';
 import { XRankingView } from './components/XRankingView';
+import { XPostsView } from './components/XPostsView';
 import { NiconicoView } from './components/NiconicoView';
 import { AuthModal } from './components/AuthModal';
 import { probeApi } from './lib/api';
 import { useAppSettings } from './lib/appSettings';
 import { useFavorites } from './lib/favorites';
 import { fetchCurrentUser, subscribeAuthUpdates } from './lib/auth';
+import { useRealtimeDeployUrl } from './lib/deployUrl';
 import type {
   AuthUser,
   MangaSource,
@@ -78,9 +79,9 @@ type ActiveTab =
   | 'manga'
   | 'adult'
   | 'xranking'
+  | 'xposts'
   | 'niconico'
   | 'scratch'
-  | 'games'
   | 'favorites'
   | 'nodes'
   | 'console';
@@ -92,6 +93,7 @@ export default function App() {
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('portal');
+  const deployUrlInfo = useRealtimeDeployUrl();
 
   const [selectedVideoId, setSelectedVideoId] = useState('aqz-KE-bpKQ');
   const [selectedChannelId, setSelectedChannelId] = useState('UCSMOQeBJ2RAnuFungnQOxLg');
@@ -375,7 +377,7 @@ export default function App() {
     { id: 'proxy' as const, label: '寿司Proxy', icon: Globe, accent: '#ef4444' },
     { id: 'niconico' as const, label: 'ニコニコ動画', icon: Tv, accent: '#22c55e' },
     { id: 'xranking' as const, label: 'X 動画保存ランキング', icon: TrendingUp, accent: '#0ea5e9' },
-    { id: 'games' as const, label: 'ゲーム (PeteZah)', icon: Gamepad2, accent: '#10b981' },
+    { id: 'xposts' as const, label: 'X 投稿ビューア', icon: MessageSquareText, accent: '#38bdf8' },
     { id: 'pixiv' as const, label: 'Pixiv / R-18', icon: ImageIcon, accent: '#0096fa' },
     { id: 'manga' as const, label: '漫画 / Raw (広告なし)', icon: BookOpen, accent: '#ff0033' },
     { id: 'adult' as const, label: 'MissAV / Pornhub', icon: Film, accent: '#e11d48' },
@@ -808,7 +810,7 @@ export default function App() {
         {/* iPad & Mobile Touch Bottom Navigation Bar (< 1024px) */}
         <nav
           aria-label="タッチナビゲーション"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 border-t border-zinc-200 dark:border-[#272727] bg-white/95 dark:bg-[#0f0f0f]/95 backdrop-blur-sm grid grid-cols-5"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 border-t border-zinc-200 dark:border-[#272727] bg-white/95 dark:bg-[#0f0f0f]/95 backdrop-blur-sm grid grid-cols-4"
         >
           {(
             [
@@ -816,7 +818,6 @@ export default function App() {
               { id: 'explorer' as const, label: 'YouTube', icon: Home },
               { id: 'ai' as const, label: '寿司AI', icon: Sparkles },
               { id: 'proxy' as const, label: '寿司Proxy', icon: Globe },
-              { id: 'games' as const, label: 'ゲーム', icon: Gamepad2 },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -924,6 +925,8 @@ export default function App() {
 
           {activeTab === 'xranking' && <XRankingView />}
 
+          {activeTab === 'xposts' && <XPostsView />}
+
           {activeTab === 'niconico' && (
             <NiconicoView
               externalSearchQuery={submittedNiconicoQuery}
@@ -934,8 +937,6 @@ export default function App() {
           {activeTab === 'scratch' && (
             <ScratchView externalSearchQuery={submittedScratchQuery} />
           )}
-
-          {activeTab === 'games' && <GamesView />}
 
           {activeTab === 'favorites' && (
             <FavoritesView
@@ -977,6 +978,18 @@ export default function App() {
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
+                {deployUrlInfo?.deployedUrl && (
+                  <a
+                    href={deployUrlInfo.deployedUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="リアルタイム更新中のデプロイURL"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-mono text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 max-w-[260px]"
+                  >
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
+                    <span className="truncate">{deployUrlInfo.deployedUrl.replace(/^https?:\/\//, '')}</span>
+                  </a>
+                )}
                 <span className="font-mono font-semibold text-[#0f0f0f] dark:text-[#e5e5ea]">
                   v{versionInfo?.version || '2.6.0'}
                 </span>

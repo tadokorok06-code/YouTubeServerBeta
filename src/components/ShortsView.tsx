@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronUp,
@@ -30,6 +31,7 @@ import {
   toProxyImageUrl,
 } from '../lib/api';
 import { toggleFavoriteYouTubeVideo, useFavorites } from '../lib/favorites';
+import { formatSafeDate } from '../lib/dateFormat';
 import {
   attachFastHlsVideo,
   BackgroundPreplayPool,
@@ -43,6 +45,9 @@ import {
 interface ShortsViewProps {
   onSelectVideo: (videoId: string) => void;
   onSelectChannel?: (channelId: string) => void;
+  initialVideoId?: string;
+  initialQuery?: string;
+  onBack?: () => void;
 }
 
 const SHORTS_CATEGORIES = [
@@ -58,11 +63,17 @@ interface ResolvedShortHls {
   useBridgeLoader: boolean;
 }
 
-export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) {
+export function ShortsView({
+  onSelectVideo,
+  onSelectChannel,
+  initialVideoId,
+  initialQuery = '',
+  onBack,
+}: ShortsViewProps) {
   const favorites = useFavorites();
   const [category, setCategory] = useState<string>('all');
-  const [searchInput, setSearchInput] = useState('');
-  const [activeQuery, setActiveQuery] = useState('');
+  const [searchInput, setSearchInput] = useState(initialQuery);
+  const [activeQuery, setActiveQuery] = useState(initialQuery);
   const [items, setItems] = useState<SearchVideoItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -110,13 +121,55 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
       const res = await probeApi<SearchVideoItem[] | { ok?: boolean; items?: SearchVideoItem[] }>(
         `/api/v1/shorts?${qs.toString()}`,
       );
-      const list = Array.isArray(res.data)
+      const rawList = Array.isArray(res.data)
         ? res.data
         : Array.isArray(res.data?.items)
           ? res.data.items
           : [];
+      let list = [...rawList];
+      if (initialVideoId && initialVideoId.trim() && !q.trim()) {
+        const targetIdx = list.findIndex((it) => it.videoId === initialVideoId);
+        if (targetIdx > 0) {
+          const [chosen] = list.splice(targetIdx, 1);
+          list.unshift(chosen);
+        } else if (targetIdx === -1) {
+          list.unshift({
+            type: 'video',
+            videoId: initialVideoId,
+            title: 'ショート動画',
+            author: '',
+            authorId: '',
+            authorUrl: '',
+            description: '',
+            descriptionHtml: '',
+            viewCount: 0,
+            viewCountText: '',
+            published: 0,
+            lengthSeconds: 0,
+            publishedText: '',
+            liveNow: false,
+            videoThumbnails: [],
+          });
+        }
+      }
       setItems(list);
-      if (list.length === 0) {
+      if (list.length > 0) {
+        // Kick off instant HLS resolution for first Short and next Short right away
+        const firstId = list[0].videoId;
+        void raceHlsResolvers(firstId, false).then((bridgeRes) => {
+          if (bridgeRes?.url && !bridgeRes.url.includes('/api/v1/stream/hls-gen/')) {
+            detailCacheRef.current.set(firstId, { url: bridgeRes.url, useBridgeLoader: true });
+          }
+        }).catch(() => {});
+        if (list[1]?.videoId) {
+          const secondId = list[1].videoId;
+          void raceHlsResolvers(secondId, false).then((bridgeRes) => {
+            if (bridgeRes?.url && !bridgeRes.url.includes('/api/v1/stream/hls-gen/')) {
+              detailCacheRef.current.set(secondId, { url: bridgeRes.url, useBridgeLoader: true });
+            }
+          }).catch(() => {});
+        }
+      } else {
         setError('ショート動画が見つかりませんでした。検索ワードを変更してください。');
       }
     } catch (err) {
@@ -124,7 +177,7 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [initialVideoId]);
 
   useEffect(() => {
     void loadShorts(activeQuery, category);
@@ -257,18 +310,27 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
     setIsPaused(false);
     setProgressPct(0);
 
-    // Immediately preload next 2 Shorts (+1 and +2) in parallel so swiping is instantaneous
-    const upcoming = [items[currentIdx + 1], items[currentIdx + 2]].filter(Boolean);
-    for (const nextItem of upcoming) {
-      if (!nextItem) continue;
-      void resolveHlsOnly(nextItem.videoId).then((nextHls) => {
+    // Prioritize immediate next Short (+1) for instant background playback readiness, then warm +2
+    const nextPrimary = items[currentIdx + 1];
+    const nextSecondary = items[currentIdx + 2];
+    const warmShort = (target: SearchVideoItem) =>
+      resolveHlsOnly(target.videoId).then((nextHls) => {
         if (cancelled) return;
         const nextLoader = nextHls.useBridgeLoader ? createTurboHlsLoader() : undefined;
-        bgPoolRef.current?.warm(nextItem.videoId, nextHls.url, true, nextLoader);
+        bgPoolRef.current?.warm(target.videoId, nextHls.url, true, nextLoader);
         if (!nextHls.useBridgeLoader && nextHls.url.startsWith('/api/')) {
           void fetch(nextHls.url, { signal: AbortSignal.timeout(8000) }).catch(() => {});
         }
       });
+
+    if (nextPrimary) {
+      void warmShort(nextPrimary).finally(() => {
+        if (!cancelled && nextSecondary) {
+          void warmShort(nextSecondary);
+        }
+      });
+    } else if (nextSecondary) {
+      void warmShort(nextSecondary);
     }
 
     const startPlayback = async () => {
@@ -284,7 +346,8 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
         isHls: true,
         hlsLoader: customLoader,
         fallbackUrls: [`/api/v1/stream/hls-gen/${encodeURIComponent(activeShort.videoId)}/index.m3u8`],
-        minBufferTriggerSeconds: 0.35,
+        minBufferTriggerSeconds: 0.15,
+        stallTimeoutMs: 4500,
         autoPlay: true,
         onAutoMuted: () => setMuted(true),
         onInstantStarted: () => setBuffering(false),
@@ -297,7 +360,8 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
               video: videoRef.current,
               src: genUrl,
               isHls: true,
-              minBufferTriggerSeconds: 0.35,
+              minBufferTriggerSeconds: 0.15,
+              stallTimeoutMs: 4500,
               autoPlay: true,
               onAutoMuted: () => setMuted(true),
               onInstantStarted: () => setBuffering(false),
@@ -402,6 +466,16 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
       {/* YouTube Shorts Official-Style Minimal Top Chip & Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="flex h-9 items-center gap-1.5 rounded-full bg-[#f2f2f2] dark:bg-[#272727] px-3.5 text-[13px] font-medium text-[#0f0f0f] dark:text-[#f1f1f1] hover:bg-[#e5e5e5] dark:hover:bg-[#3f3f3f] transition-colors whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>YouTubeに戻る</span>
+            </button>
+          )}
           {SHORTS_CATEGORIES.map((cat) => {
             const active = category === cat.id && !activeQuery;
             return (
@@ -781,9 +855,9 @@ export function ShortsView({ onSelectVideo, onSelectChannel }: ShortsViewProps) 
                             <span className="text-xs font-semibold text-[#0f0f0f] dark:text-white truncate">
                               {cm.author}
                             </span>
-                            {cm.publishedText && (
+                            {cm.publishedText && formatSafeDate(cm.publishedText) && (
                               <span className="text-[11px] text-[#606060] dark:text-[#aaaaaa] shrink-0">
-                                {cm.publishedText}
+                                {formatSafeDate(cm.publishedText)}
                               </span>
                             )}
                           </div>

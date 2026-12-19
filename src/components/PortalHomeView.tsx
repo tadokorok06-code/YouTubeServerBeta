@@ -12,7 +12,6 @@ import {
   Eye,
   Film,
   Flame,
-  Gamepad2,
   Globe,
   Heart,
   Image as ImageIcon,
@@ -36,6 +35,7 @@ import type {
 import { probeApi, toProxyImageUrl } from '../lib/api';
 import { useFavorites } from '../lib/favorites';
 import { getWatchHistory } from '../lib/watchHistory';
+import { useRealtimeDeployUrl } from '../lib/deployUrl';
 
 export type PortalDestination =
   | 'explorer'
@@ -50,7 +50,6 @@ export type PortalDestination =
   | 'xranking'
   | 'niconico'
   | 'scratch'
-  | 'games'
   | 'favorites'
   | 'nodes'
   | 'console';
@@ -173,14 +172,6 @@ const DESTINATION_CARDS: {
     accentBg: 'bg-amber-500/10 dark:bg-amber-500/15',
     accentText: 'text-amber-600 dark:text-amber-400',
     icon: Blocks,
-  },
-  {
-    id: 'games',
-    title: 'PeteZah ゲーム',
-    subtitle: '内蔵HTML5ゲーム6種＋プロキシ中継＆UV高速駆動対応のPeteZah Games',
-    accentBg: 'bg-emerald-500/10 dark:bg-emerald-500/15',
-    accentText: 'text-emerald-600 dark:text-emerald-400',
-    icon: Gamepad2,
   },
 ];
 
@@ -430,6 +421,9 @@ export function PortalHomeView({
             )}
           </div>
         </div>
+
+        {/* Real-time Deployed URL Bar */}
+        <RealtimeDeployUrlBar />
       </section>
 
       {/* Primary Destination Launcher Buttons */}
@@ -786,3 +780,56 @@ npm run build && npm start`}
     </div>
   );
 }
+
+function RealtimeDeployUrlBar() {
+  const deployInfo = useRealtimeDeployUrl();
+  const [copied, setCopied] = useState(false);
+
+  if (!deployInfo?.deployedUrl) return null;
+
+  const handleCopy = () => {
+    navigator.clipboard?.writeText(deployInfo.deployedUrl).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    });
+  };
+
+  return (
+    <div className="flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-500/10 px-4 py-2.5 text-xs">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
+        <span className="shrink-0 font-bold text-emerald-700 dark:text-emerald-300">
+          {deployInfo.isDeployed ? '公開URL (LIVE)' : '現在のアクセスURL (自動更新)'}
+        </span>
+        <a
+          href={deployInfo.deployedUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="truncate font-mono text-[#0f0f0f] dark:text-white underline-offset-2 hover:underline"
+        >
+          {deployInfo.deployedUrl}
+        </a>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-zinc-200 dark:border-[#32323a] bg-white dark:bg-[#1a1a1f] px-2.5 text-[11px] font-semibold text-[#0f0f0f] dark:text-white hover:bg-zinc-100 dark:hover:bg-[#24242b]"
+        >
+          {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+          <span>{copied ? 'コピー済' : 'コピー'}</span>
+        </button>
+        <a
+          href={deployInfo.deployedUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
+        >
+          <ExternalLink className="h-3 w-3" />
+          <span>開く</span>
+        </a>
+      </div>
+    </div>
+  );
+}
+
